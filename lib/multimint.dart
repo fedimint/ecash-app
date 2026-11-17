@@ -262,6 +262,23 @@ abstract class Multimint implements RustOpaqueInterface {
     FederationId? federationId,
   });
 
+  /// One invite code per joined federation, paired with the federation it
+  /// belongs to, for display and export in the UI.
+  ///
+  /// Distinct from [`Self::get_all_invite_codes`], which returns a flat list
+  /// containing a code for *every* peer with no indication of which
+  /// federation each belongs to. That shape is right for the Nostr backup
+  /// (more codes means more chances to rejoin if a guardian is unreachable)
+  /// but useless for a list the user reads, where duplicates per federation
+  /// are noise and the federation name is the point.
+  ///
+  /// Each code carries several guardians and the federation's api secret, so
+  /// the export still works when a guardian is down at restore time and can
+  /// still authenticate to a private federation — see the body. A federation
+  /// with no known API endpoints is omitted rather than failing the whole
+  /// list.
+  Future<List<(FederationSelector, String)>> getFederationInviteCodes();
+
   Future<List<FederationId>?> getFederationOrder();
 
   Future<FiatCurrency> getFiatCurrency();
