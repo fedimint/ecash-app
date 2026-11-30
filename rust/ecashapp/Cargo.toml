@@ -82,6 +82,15 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 jni = "0.21"
 ndk-context = "0.1"
 
+# Apple-only, never used directly. `netwatch` 0.5 (pulled in by iroh 0.35,
+# fedimint's legacy transport) monitors routes on macOS/iOS with socket2 APIs
+# (`Type::RAW`, `From<Socket> for UnixStream`) that sit behind socket2's `all`
+# feature, which it does not enable itself. hyper 0.14 used to turn it on
+# through feature unification; with hyper 0.14 gone from the tree the iOS and
+# macOS builds fail to compile netwatch. Drop this once netwatch is updated.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+socket2 = { version = "0.5.10", features = ["all"] }
+
 [profile.dev.package]
 librocksdb-sys = { opt-level = 3 }
 secp256k1 = { opt-level = 3}
