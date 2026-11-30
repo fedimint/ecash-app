@@ -251,6 +251,13 @@ enum StaleNwcRequest {
     Expired,
     /// Signed more than [`NWC_REQUEST_MAX_AGE`] ago.
     TooOld,
+    /// Signed before this listener started. Each listener starts with an empty
+    /// seen-events cache (nostr-sdk dedupes only within one client), so without
+    /// this a relay could replay a request the previous listener already
+    /// handled or refused, and it would be paid once the budget reset or funds
+    /// arrived. Requests sent while the wallet was not listening are dropped
+    /// too; their sender has given up or can retry.
+    BeforeListenerStarted,
     /// Signed more than [`NWC_REQUEST_MAX_AGE`] in the future. Without this
     /// bound, a request stamped by a client whose clock runs ahead would pass
     /// the age check on every restart until that time arrived, which is the
@@ -264,12 +271,16 @@ enum StaleNwcRequest {
 fn check_request_freshness(
     event: &nostr_sdk::prelude::Event,
     now: nostr_sdk::prelude::Timestamp,
+    listener_started_at: nostr_sdk::prelude::Timestamp,
 ) -> Result<(), StaleNwcRequest> {
     if event.is_expired_at(now) {
         return Err(StaleNwcRequest::Expired);
     }
     if event.created_at < now - NWC_REQUEST_MAX_AGE {
         return Err(StaleNwcRequest::TooOld);
+    }
+    if event.created_at < listener_started_at {
+        return Err(StaleNwcRequest::BeforeListenerStarted);
     }
     if event.created_at > now + NWC_REQUEST_MAX_AGE {
         return Err(StaleNwcRequest::FromTheFuture);
@@ -767,6 +778,11 @@ impl NostrClient {
         federation_id: &FederationId,
         nwc_config: NostrWalletConnectV2Config,
     ) {
+        // Taken on entry rather than once subscribed, so a request sent while
+        // the relay connection is still being set up is still answered.
+        // Anything a replay could carry over from before this restart was
+        // signed earlier than this.
+        let listener_started_at = nostr_sdk::prelude::Timestamp::now();
         let Ok(secret_key) =
             nostr_sdk::prelude::SecretKey::from_slice(&nwc_config.service_secret_key)
         else {
@@ -831,7 +847,7 @@ impl NostrClient {
             .kind(nostr_sdk::prelude::Kind::WalletConnectRequest)
             .author(authorized_client)
             .pubkey(keys.public_key())
-            .since(nostr_sdk::prelude::Timestamp::now() - NWC_REQUEST_MAX_AGE);
+            .since(listener_started_at);
         // Taken before subscribing: the stream only carries notifications from
         // the moment it is created, so a request delivered right after the
         // subscription is confirmed must not land before we are listening.
@@ -869,9 +885,11 @@ impl NostrClient {
                 // Dropped without a reply: the client stopped waiting long ago,
                 // and answering every replayed event would let a relay make us
                 // publish on demand.
-                if let Err(reason) =
-                    check_request_freshness(&event, nostr_sdk::prelude::Timestamp::now())
-                {
+                if let Err(reason) = check_request_freshness(
+                    &event,
+                    nostr_sdk::prelude::Timestamp::now(),
+                    listener_started_at,
+                ) {
                     info_to_flutter(format!(
                         "Dropping stale NWC request {}: {reason:?}",
                         event.id
