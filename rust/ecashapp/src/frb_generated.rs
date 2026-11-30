@@ -10468,11 +10468,9 @@ fn wire__crate__add_recovery_relay_impl(
             let api_relay = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, ()>(
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
                     (move || async move {
-                        let output_ok = Result::<_, ()>::Ok({
-                            crate::add_recovery_relay(api_relay).await;
-                        })?;
+                        let output_ok = crate::add_recovery_relay(api_relay).await?;
                         Ok(output_ok)
                     })()
                     .await,

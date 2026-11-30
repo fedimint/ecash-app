@@ -185,6 +185,40 @@ async fn record_nwc_spend(db: &Database, amount_msats: u64) {
     dbtx.commit_tx().await;
 }
 
+/// Domain suffixes that only resolve on a local network, for which plain
+/// `ws://` is allowed (see [`check_relay_url`]).
+const LOCAL_RELAY_DOMAIN_SUFFIXES: &[&str] = &[".local", ".lan", ".home.arpa", ".internal"];
+
+/// Refuse a relay URL that would carry Nostr traffic in plaintext over the
+/// public internet.
+///
+/// Events are signed and NWC payloads encrypted, so plaintext does not let
+/// anyone forge or read requests. It does let anyone on the network path (a
+/// café Wi-Fi, an ISP) see which keys talk and when, and drop or delay
+/// traffic, without having to run the relay. `ws://` is still allowed where
+/// that path is local or already encrypted: loopback, private, link-local and
+/// CGNAT/Tailscale addresses, local-only domain suffixes, and `.onion`. Self-
+/// hosted relays on a home network often offer nothing else.
+///
+/// This only guards against accidentally choosing a plaintext public relay;
+/// the user typed the URL, so hostname checks are enough. Relays saved before
+/// this check existed are left as they are.
+pub(crate) fn check_relay_url(relay: &str) -> anyhow::Result<()> {
+    let url = nostr_sdk::prelude::RelayUrl::parse(relay)
+        .map_err(|e| anyhow::anyhow!("Invalid relay URL: {e}"))?;
+    if url.scheme().is_secure() || url.is_local_addr() || url.is_onion() {
+        return Ok(());
+    }
+    if url.domain().is_some_and(|domain| {
+        LOCAL_RELAY_DOMAIN_SUFFIXES
+            .iter()
+            .any(|suffix| domain.ends_with(suffix))
+    }) {
+        return Ok(());
+    }
+    bail!("Relay must use wss://; plain ws:// is only allowed for local or .onion relays")
+}
+
 /// How long to wait for the wallet-connect relay before giving up on this
 /// listener run.
 const NWC_RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -523,6 +557,7 @@ impl NostrClient {
     }
 
     pub async fn insert_relay(&self, relay_uri: String) -> anyhow::Result<()> {
+        check_relay_url(&relay_uri)?;
         let added = self.nostr_client.add_relay(relay_uri.clone()).await?;
         if !added {
             bail!("Relay already added");
