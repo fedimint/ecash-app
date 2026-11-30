@@ -66,6 +66,16 @@ runs:
         restore-keys: |
           ${{ runner.os }}-flutter-
 
+    # Pin the JDK instead of inheriting the runner's default. ubuntu-latest
+    # moved to an image whose default is JDK 25, which Gradle 8.10.2 cannot run
+    # on (the build fails with just "What went wrong: 25.0.5"). 17 matches the
+    # Docker build (docker/Dockerfile) and what the 24.04 runners shipped.
+    - name: Set up Java
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: "17"
+
     - name: Read Flutter version
       id: flutter-version
       shell: bash
