@@ -1103,11 +1103,14 @@ fn request_event(
 }
 
 const NOW: nostr_sdk::prelude::Timestamp = nostr_sdk::prelude::Timestamp::from_secs(1_800_000_000);
+/// A listener that has been up for an hour, so only the age rules apply.
+const LONG_RUNNING: nostr_sdk::prelude::Timestamp =
+    nostr_sdk::prelude::Timestamp::from_secs(1_800_000_000 - 3_600);
 
 #[test]
 fn test_fresh_request_is_accepted() {
     assert_eq!(
-        check_request_freshness(&request_event(NOW, None), NOW),
+        check_request_freshness(&request_event(NOW, None), NOW, LONG_RUNNING),
         Ok(())
     );
 }
@@ -1115,7 +1118,7 @@ fn test_fresh_request_is_accepted() {
 #[test]
 fn test_request_at_the_age_limit_is_accepted() {
     let event = request_event(NOW - NWC_REQUEST_MAX_AGE, None);
-    assert_eq!(check_request_freshness(&event, NOW), Ok(()));
+    assert_eq!(check_request_freshness(&event, NOW, LONG_RUNNING), Ok(()));
 }
 
 #[test]
@@ -1124,12 +1127,12 @@ fn test_request_past_the_age_limit_is_dropped() {
     // budget, offline) and redelivered after a listener restart.
     let event = request_event(NOW - NWC_REQUEST_MAX_AGE - 1, None);
     assert_eq!(
-        check_request_freshness(&event, NOW),
+        check_request_freshness(&event, NOW, LONG_RUNNING),
         Err(StaleNwcRequest::TooOld)
     );
     let day_old = request_event(NOW - 86_400, None);
     assert_eq!(
-        check_request_freshness(&day_old, NOW),
+        check_request_freshness(&day_old, NOW, LONG_RUNNING),
         Err(StaleNwcRequest::TooOld)
     );
 }
@@ -1138,7 +1141,7 @@ fn test_request_past_the_age_limit_is_dropped() {
 fn test_slightly_future_request_is_accepted() {
     // Ordinary clock skew between the client and this device.
     let event = request_event(NOW + 30, None);
-    assert_eq!(check_request_freshness(&event, NOW), Ok(()));
+    assert_eq!(check_request_freshness(&event, NOW, LONG_RUNNING), Ok(()));
 }
 
 #[test]
@@ -1146,7 +1149,7 @@ fn test_far_future_request_is_dropped() {
     // Would otherwise stay "fresh" across every restart until its timestamp.
     let event = request_event(NOW + NWC_REQUEST_MAX_AGE + 1, None);
     assert_eq!(
-        check_request_freshness(&event, NOW),
+        check_request_freshness(&event, NOW, LONG_RUNNING),
         Err(StaleNwcRequest::FromTheFuture)
     );
 }
@@ -1157,7 +1160,7 @@ fn test_expired_request_is_dropped_even_when_recent() {
     // can be tighter than our own age limit.
     let event = request_event(NOW - 10, Some(NOW - 1));
     assert_eq!(
-        check_request_freshness(&event, NOW),
+        check_request_freshness(&event, NOW, LONG_RUNNING),
         Err(StaleNwcRequest::Expired)
     );
 }
@@ -1165,7 +1168,34 @@ fn test_expired_request_is_dropped_even_when_recent() {
 #[test]
 fn test_unexpired_request_is_accepted() {
     let event = request_event(NOW - 10, Some(NOW + 60));
-    assert_eq!(check_request_freshness(&event, NOW), Ok(()));
+    assert_eq!(check_request_freshness(&event, NOW, LONG_RUNNING), Ok(()));
+}
+
+#[test]
+fn test_request_signed_before_the_listener_started_is_dropped() {
+    // The replay this guards against: the previous listener handled (or
+    // refused) this request seconds ago, the listener restarted with an empty
+    // seen-events cache, and a relay sent it again. It is well inside the age
+    // limit, so only the restart time can tell it apart.
+    let started_at = NOW - 10;
+    let event = request_event(started_at - 1, None);
+    assert_eq!(
+        check_request_freshness(&event, NOW, started_at),
+        Err(StaleNwcRequest::BeforeListenerStarted)
+    );
+}
+
+#[test]
+fn test_request_signed_after_the_listener_started_is_accepted() {
+    let started_at = NOW - 10;
+    for created_at in [started_at, started_at + 1, NOW] {
+        let event = request_event(created_at, None);
+        assert_eq!(
+            check_request_freshness(&event, NOW, started_at),
+            Ok(()),
+            "created_at {created_at}"
+        );
+    }
 }
 
 #[test]
