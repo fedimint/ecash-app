@@ -1,11 +1,15 @@
 use super::{
-    check_nwc_payment_limit, window_state, NostrClient, NostrProfile, NostrWalletConnectV2Config,
-    NwcSpendWindow, PublicFederation, Timestamp, WalletConnectRequest, WalletConnectResponse,
-    NWC_BUDGET_WINDOW, NWC_DEFAULT_MAX_PAYMENT_MSATS, NWC_SUPPORTED_METHODS,
+    check_nwc_budget, check_nwc_payment_limit, record_nwc_spend, unparseable_request_error,
+    window_state, NostrClient, NostrProfile, NostrWalletConnectV2Config, NwcError, NwcErrorCode,
+    NwcSpendWindow, PublicFederation, Timestamp, WalletConnectErrorResponse, WalletConnectRequest,
+    WalletConnectResponse, NWC_BUDGET_WINDOW, NWC_DEFAULT_DAILY_BUDGET_MSATS,
+    NWC_DEFAULT_MAX_PAYMENT_MSATS, NWC_SUPPORTED_METHODS,
 };
 use bitcoin::Network;
+use fedimint_bip39::Mnemonic;
 use fedimint_core::{config::FederationId, invite_code::InviteCode, PeerId};
 use lightning_invoice::Bolt11Invoice;
+use nostr_sdk::prelude::FinalizeEvent;
 use std::time::{Duration, SystemTime};
 
 fn signed_invoice(amount_msats: Option<u64>) -> Bolt11Invoice {
@@ -137,10 +141,9 @@ fn test_nwc_limit_rejects_amountless_invoice() {
 const SERVICE_SECRET_BYTES: [u8; 32] = [0x11; 32];
 const CLIENT_SECRET_BYTES: [u8; 32] = [0x22; 32];
 
-fn keys_from(bytes: &[u8; 32]) -> nostr_sdk::Keys {
-    nostr_sdk::Keys::new_with_ctx(
-        fedimint_core::secp256k1::SECP256K1,
-        nostr_sdk::SecretKey::from_slice(bytes).expect("valid secp256k1 secret"),
+fn keys_from(bytes: &[u8; 32]) -> nostr_sdk::prelude::Keys {
+    nostr_sdk::prelude::Keys::new(
+        nostr_sdk::prelude::SecretKey::from_slice(bytes).expect("valid secp256k1 secret"),
     )
 }
 
@@ -182,10 +185,10 @@ fn test_connection_info_hands_out_the_client_secret_and_never_the_service_secret
     // requests *to*, so it is the service identity, not the client's own.
     assert_eq!(
         info.public_key,
-        service_keys.public_key.to_hex(),
+        service_keys.public_key().to_hex(),
         "the URI must address the wallet service"
     );
-    assert_ne!(info.public_key, client_keys.public_key.to_hex());
+    assert_ne!(info.public_key, client_keys.public_key().to_hex());
 
     assert_eq!(info.relay, "wss://relay.example.com");
 }
@@ -260,8 +263,8 @@ fn test_parses_nip47_parameterless_requests_from_the_wire() {
 fn test_parameterless_requests_require_an_explicit_params_object() {
     // NIP-47 shows `"params": {}` even for the methods that take none, and
     // serde's adjacent tagging enforces that literally: a client that omits
-    // the field entirely is rejected, and the listener's response to a
-    // rejected request is silence. Pinned as an interop hazard rather than as
+    // the field entirely is rejected, and the listener answers it with an
+    // `OTHER` error rather than running it. Pinned as an interop hazard rather than as
     // desired behaviour — it is a property of the derive, not of any code
     // here, so it can move under a serde bump without our source changing.
     let err = serde_json::from_str::<WalletConnectRequest>(r#"{"method":"get_balance"}"#)
@@ -273,7 +276,7 @@ fn test_parameterless_requests_require_an_explicit_params_object() {
 fn test_rejects_a_method_we_do_not_implement() {
     // `get_info` advertises exactly [`NWC_SUPPORTED_METHODS`]. Anything else
     // has to fail parsing rather than land on a neighbouring variant: the
-    // listener's fallthrough is "ignore", and silently ignoring a
+    // listener answers it with `NOT_IMPLEMENTED`, and refusing a
     // `make_invoice` is a far better failure than mistaking it for a spend.
     for method in ["make_invoice", "pay_keysend", "multi_pay_invoice", ""] {
         let raw = format!(r#"{{"method":"{method}","params":{{}}}}"#);
@@ -397,33 +400,30 @@ fn test_method_name_is_log_safe_for_pay_invoice() {
 /// Kind of the federation announcement event we listen for on relays.
 const FEDERATION_ANNOUNCEMENT_KIND: u16 = 38173;
 
-fn letter_tag(letter: nostr_sdk::Alphabet, value: &str) -> nostr_sdk::Tag {
-    nostr_sdk::Tag::custom(
-        nostr_sdk::TagKind::SingleLetter(nostr_sdk::SingleLetterTag::lowercase(letter)),
-        [value],
-    )
+fn letter_tag(letter: char, value: &str) -> nostr_sdk::prelude::Tag {
+    nostr_sdk::prelude::Tag::custom(letter.to_string(), [value])
 }
 
-fn network_tag(value: &str) -> nostr_sdk::Tags {
-    nostr_sdk::Tags::from_list(vec![letter_tag(nostr_sdk::Alphabet::N, value)])
+fn network_tag(value: &str) -> nostr_sdk::prelude::Tags {
+    nostr_sdk::prelude::Tags::from_list(vec![letter_tag('n', value)])
 }
 
-fn modules_tag(value: &str) -> nostr_sdk::Tags {
-    nostr_sdk::Tags::from_list(vec![nostr_sdk::Tag::custom(
-        nostr_sdk::TagKind::custom("modules".to_string()),
-        [value],
-    )])
+fn modules_tag(value: &str) -> nostr_sdk::prelude::Tags {
+    nostr_sdk::prelude::Tags::from_list(vec![nostr_sdk::prelude::Tag::custom("modules", [value])])
 }
 
 /// A signed event of the kind Discover actually consumes.
 ///
 /// Signed rather than hand-built because `try_from` takes a whole
-/// `nostr_sdk::Event`; nothing here checks the signature.
-fn announcement(tags: Vec<nostr_sdk::Tag>, content: &str) -> nostr_sdk::Event {
-    nostr_sdk::EventBuilder::new(nostr_sdk::Kind::from(FEDERATION_ANNOUNCEMENT_KIND), content)
-        .tags(tags)
-        .sign_with_keys(&keys_from(&[0x33; 32]))
-        .expect("event signs")
+/// `nostr_sdk::prelude::Event`; nothing here checks the signature.
+fn announcement(tags: Vec<nostr_sdk::prelude::Tag>, content: &str) -> nostr_sdk::prelude::Event {
+    nostr_sdk::prelude::EventBuilder::new(
+        nostr_sdk::prelude::Kind::from(FEDERATION_ANNOUNCEMENT_KIND),
+        content,
+    )
+    .tags(tags)
+    .finalize(&keys_from(&[0x33; 32]))
+    .expect("event signs")
 }
 
 /// A real, parseable invite code that points at `federation_id`.
@@ -490,10 +490,12 @@ fn test_parse_network_rejects_garbage_from_a_relay() {
 
 #[test]
 fn test_parse_network_requires_the_tag_to_exist() {
-    assert!(PublicFederation::parse_network(&nostr_sdk::Tags::new()).is_err());
+    assert!(PublicFederation::parse_network(&nostr_sdk::prelude::Tags::new()).is_err());
     // An `n` tag with no value at all — `["n"]` — is a shape a relay can
     // serve, and indexing past the end of it would panic.
-    let empty = nostr_sdk::Tags::from_list(vec![nostr_sdk::Tag::parse(["n"]).expect("parses")]);
+    let empty = nostr_sdk::prelude::Tags::from_list(vec![
+        nostr_sdk::prelude::Tag::parse(["n"]).expect("parses")
+    ]);
     assert!(PublicFederation::parse_network(&empty).is_err());
 }
 
@@ -530,9 +532,9 @@ fn test_public_federation_accepts_an_empty_name() {
     // name were enforced, and it is not.
     let event = announcement(
         vec![
-            nostr_sdk::Tag::identifier(FederationId::dummy().to_string()),
-            letter_tag(nostr_sdk::Alphabet::U, &invite_for(FederationId::dummy())),
-            letter_tag(nostr_sdk::Alphabet::N, "mainnet"),
+            nostr_sdk::prelude::Tag::identifier(FederationId::dummy().to_string()),
+            letter_tag('u', &invite_for(FederationId::dummy())),
+            letter_tag('n', "mainnet"),
         ],
         "",
     );
@@ -654,7 +656,7 @@ fn test_parse_picture_redacts_embedded_credentials() {
 fn test_parse_invite_codes_returns_the_u_tag() {
     let federation_id = FederationId::dummy();
     let invite = invite_for(federation_id);
-    let tags = nostr_sdk::Tags::from_list(vec![letter_tag(nostr_sdk::Alphabet::U, &invite)]);
+    let tags = nostr_sdk::prelude::Tags::from_list(vec![letter_tag('u', &invite)]);
     assert_eq!(
         PublicFederation::parse_invite_codes(&tags, &federation_id).expect("parses"),
         vec![invite]
@@ -665,10 +667,8 @@ fn test_parse_invite_codes_returns_the_u_tag() {
 fn test_parse_invite_codes_rejects_a_tag_that_is_not_an_invite_code() {
     // Like the recovery path, only a parseable invite code is kept, so a relay
     // cannot put an unjoinable string in front of the user.
-    let tags = nostr_sdk::Tags::from_list(vec![letter_tag(
-        nostr_sdk::Alphabet::U,
-        "definitely-not-an-invite-code",
-    )]);
+    let tags =
+        nostr_sdk::prelude::Tags::from_list(vec![letter_tag('u', "definitely-not-an-invite-code")]);
     assert!(PublicFederation::parse_invite_codes(&tags, &FederationId::dummy()).is_err());
 }
 
@@ -677,8 +677,8 @@ fn test_parse_invite_codes_rejects_an_invite_for_a_different_federation() {
     // An announcement can claim a trusted federation's id (`d`) and name while
     // its invite (`u`) points somewhere else. Discover previews the invite
     // under the announced name, so the two must agree.
-    let tags = nostr_sdk::Tags::from_list(vec![letter_tag(
-        nostr_sdk::Alphabet::U,
+    let tags = nostr_sdk::prelude::Tags::from_list(vec![letter_tag(
+        'u',
         &invite_for(other_federation_id()),
     )]);
     assert!(PublicFederation::parse_invite_codes(&tags, &FederationId::dummy()).is_err());
@@ -687,8 +687,13 @@ fn test_parse_invite_codes_rejects_an_invite_for_a_different_federation() {
 #[test]
 fn test_parse_invite_codes_requires_a_u_tag_with_content() {
     let federation_id = FederationId::dummy();
-    assert!(PublicFederation::parse_invite_codes(&nostr_sdk::Tags::new(), &federation_id).is_err());
-    let empty = nostr_sdk::Tags::from_list(vec![nostr_sdk::Tag::parse(["u"]).expect("parses")]);
+    assert!(
+        PublicFederation::parse_invite_codes(&nostr_sdk::prelude::Tags::new(), &federation_id)
+            .is_err()
+    );
+    let empty = nostr_sdk::prelude::Tags::from_list(vec![
+        nostr_sdk::prelude::Tag::parse(["u"]).expect("parses")
+    ]);
     assert!(PublicFederation::parse_invite_codes(&empty, &federation_id).is_err());
 }
 
@@ -731,7 +736,7 @@ fn test_parse_modules_does_not_trim_or_drop_empty_entries() {
 fn test_parse_modules_errors_when_the_tag_is_absent() {
     // The error is what `try_from` turns into an empty list; `modules` is a
     // non-standard tag most announcers omit, so this path is the common one.
-    assert!(PublicFederation::parse_modules(&nostr_sdk::Tags::new()).is_err());
+    assert!(PublicFederation::parse_modules(&nostr_sdk::prelude::Tags::new()).is_err());
 }
 
 #[test]
@@ -740,13 +745,10 @@ fn test_public_federation_parses_a_complete_announcement() {
     let invite = invite_for(federation_id);
     let event = announcement(
         vec![
-            nostr_sdk::Tag::identifier(federation_id.to_string()),
-            letter_tag(nostr_sdk::Alphabet::U, &invite),
-            letter_tag(nostr_sdk::Alphabet::N, "mainnet"),
-            nostr_sdk::Tag::custom(
-                nostr_sdk::TagKind::custom("modules".to_string()),
-                ["mint,lightning"],
-            ),
+            nostr_sdk::prelude::Tag::identifier(federation_id.to_string()),
+            letter_tag('u', &invite),
+            letter_tag('n', "mainnet"),
+            nostr_sdk::prelude::Tag::custom("modules", ["mint,lightning"]),
         ],
         r#"{"name":"Complete Fed","about":"everything set","picture":"https://example.com/f.png"}"#,
     );
@@ -776,9 +778,9 @@ fn test_public_federation_tolerates_a_minimal_announcement() {
     let federation_id = FederationId::dummy();
     let event = announcement(
         vec![
-            nostr_sdk::Tag::identifier(federation_id.to_string()),
-            letter_tag(nostr_sdk::Alphabet::U, &invite_for(federation_id)),
-            letter_tag(nostr_sdk::Alphabet::N, "signet"),
+            nostr_sdk::prelude::Tag::identifier(federation_id.to_string()),
+            letter_tag('u', &invite_for(federation_id)),
+            letter_tag('n', "signet"),
         ],
         "Minimal Fed",
     );
@@ -795,34 +797,36 @@ fn test_public_federation_tolerates_a_minimal_announcement() {
 fn test_public_federation_rejects_malformed_announcements_without_panicking() {
     let id = FederationId::dummy().to_string();
     let invite = invite_for(FederationId::dummy());
-    let d = || nostr_sdk::Tag::identifier(id.clone());
-    let u = || letter_tag(nostr_sdk::Alphabet::U, &invite);
-    let n = || letter_tag(nostr_sdk::Alphabet::N, "mainnet");
+    let d = || nostr_sdk::prelude::Tag::identifier(id.clone());
+    let u = || letter_tag('u', &invite);
+    let n = || letter_tag('n', "mainnet");
 
     // Every one of these is something a hostile or merely broken relay can
     // publish, and Discover parses whatever arrives. `Err` is the only
     // acceptable outcome — a panic here happens inside a background task and
     // takes the whole discovery pass with it.
-    let cases: Vec<(&str, nostr_sdk::Event)> = vec![
+    let cases: Vec<(&str, nostr_sdk::prelude::Event)> = vec![
         ("no tags at all", announcement(vec![], "Fed")),
         ("no d tag", announcement(vec![u(), n()], "Fed")),
         (
             "d tag is not a federation id",
-            announcement(vec![nostr_sdk::Tag::identifier("nope"), u(), n()], "Fed"),
+            announcement(
+                vec![nostr_sdk::prelude::Tag::identifier("nope"), u(), n()],
+                "Fed",
+            ),
         ),
         (
             "d tag is truncated hex",
-            announcement(vec![nostr_sdk::Tag::identifier(&id[..16]), u(), n()], "Fed"),
+            announcement(
+                vec![nostr_sdk::prelude::Tag::identifier(&id[..16]), u(), n()],
+                "Fed",
+            ),
         ),
         ("no u tag", announcement(vec![d(), n()], "Fed")),
         (
             "u tag is not an invite code",
             announcement(
-                vec![
-                    d(),
-                    letter_tag(nostr_sdk::Alphabet::U, "definitely-not-an-invite-code"),
-                    n(),
-                ],
+                vec![d(), letter_tag('u', "definitely-not-an-invite-code"), n()],
                 "Fed",
             ),
         ),
@@ -832,7 +836,7 @@ fn test_public_federation_rejects_malformed_announcements_without_panicking() {
             announcement(
                 vec![
                     d(),
-                    letter_tag(nostr_sdk::Alphabet::U, &invite_for(other_federation_id())),
+                    letter_tag('u', &invite_for(other_federation_id())),
                     n(),
                 ],
                 "Trusted Fed",
@@ -841,10 +845,7 @@ fn test_public_federation_rejects_malformed_announcements_without_panicking() {
         ("no n tag", announcement(vec![d(), u()], "Fed")),
         (
             "unknown network",
-            announcement(
-                vec![d(), u(), letter_tag(nostr_sdk::Alphabet::N, "liquid")],
-                "Fed",
-            ),
+            announcement(vec![d(), u(), letter_tag('n', "liquid")], "Fed"),
         ),
         (
             "metadata object with no name",
@@ -862,16 +863,16 @@ fn test_public_federation_rejects_malformed_announcements_without_panicking() {
 
 // ---- Contact profiles from relays ----------------------------------------
 
-fn metadata_event(kind: nostr_sdk::Kind, content: &str) -> nostr_sdk::Event {
-    nostr_sdk::EventBuilder::new(kind, content)
-        .sign_with_keys(&keys_from(&[0x44; 32]))
+fn metadata_event(kind: nostr_sdk::prelude::Kind, content: &str) -> nostr_sdk::prelude::Event {
+    nostr_sdk::prelude::EventBuilder::new(kind, content)
+        .finalize(&keys_from(&[0x44; 32]))
         .expect("event signs")
 }
 
 #[test]
 fn test_nostr_profile_reads_the_kind_zero_metadata_fields() {
     let event = metadata_event(
-        nostr_sdk::Kind::Metadata,
+        nostr_sdk::prelude::Kind::Metadata,
         r#"{"name":"alice","display_name":"Alice","picture":"https://example.com/a.png",
                 "lud16":"alice@example.com","nip05":"alice@example.com","about":"hi"}"#,
     );
@@ -880,7 +881,7 @@ fn test_nostr_profile_reads_the_kind_zero_metadata_fields() {
     let profile = NostrProfile::try_from(event).expect("metadata parses");
     assert_eq!(
         profile.npub,
-        nostr_sdk::ToBech32::to_bech32(&pubkey).expect("encodes")
+        nostr_sdk::prelude::ToBech32::to_bech32(&pubkey).expect("encodes")
     );
     assert_eq!(profile.name.as_deref(), Some("alice"));
     assert_eq!(profile.display_name.as_deref(), Some("Alice"));
@@ -900,7 +901,7 @@ fn test_nostr_profile_leaves_missing_and_mistyped_fields_empty() {
     // the whole profile — losing a contact's name over a bad `picture` is a
     // worse outcome than showing no picture.
     let event = metadata_event(
-        nostr_sdk::Kind::Metadata,
+        nostr_sdk::prelude::Kind::Metadata,
         r#"{"name":"bob","picture":42,"about":null}"#,
     );
     let profile = NostrProfile::try_from(event).expect("partial metadata parses");
@@ -914,12 +915,170 @@ fn test_nostr_profile_leaves_missing_and_mistyped_fields_empty() {
 fn test_nostr_profile_rejects_events_that_are_not_metadata() {
     // The kind check is what stops a note's body being rendered as somebody's
     // profile; subscriptions can return more than they were asked for.
-    let event = metadata_event(nostr_sdk::Kind::TextNote, r#"{"name":"mallory"}"#);
+    let event = metadata_event(nostr_sdk::prelude::Kind::TextNote, r#"{"name":"mallory"}"#);
     assert!(NostrProfile::try_from(event).is_err());
 }
 
 #[test]
 fn test_nostr_profile_rejects_content_that_is_not_json() {
-    let event = metadata_event(nostr_sdk::Kind::Metadata, "not json at all");
+    let event = metadata_event(nostr_sdk::prelude::Kind::Metadata, "not json at all");
     assert!(NostrProfile::try_from(event).is_err());
+}
+
+/// The wallet's Nostr identity is what the invite code backup is published
+/// under, so a seed must keep deriving the same key across nostr upgrades.
+/// nostr and fedimint link different secp256k1 versions, so this checks the
+/// key against the one fedimint's own secp256k1 derives, and pins it.
+#[test]
+fn nostr_identity_is_stable_for_a_seed() {
+    use fedimint_bip39::Bip39RootSecretStrategy;
+    use fedimint_client::secret::RootSecretStrategy;
+    use fedimint_derive_secret::ChildId;
+
+    let mnemonic: Mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon \
+                              abandon abandon abandon about"
+        .parse()
+        .expect("valid BIP39 test vector");
+
+    let keys = NostrClient::derive_keys(&mnemonic).expect("derives");
+
+    let fedimint_side = Bip39RootSecretStrategy::<12>::to_root_secret(&mnemonic)
+        .child_key(ChildId(1))
+        .child_key(ChildId(0))
+        .to_secp_key(fedimint_core::secp256k1::SECP256K1)
+        .x_only_public_key()
+        .0
+        .to_string();
+    assert_eq!(keys.public_key().to_hex(), fedimint_side);
+    assert_eq!(
+        keys.public_key().to_hex(),
+        "0698993f8f95ff44c69ac6aa5116c75d95db2c6053a759c3736544a75cf4519a"
+    );
+}
+
+#[test]
+fn test_error_reply_wire_format_is_exactly_nip47() {
+    // Exact string, for the same reason as the success replies above: this
+    // is the contract with clients we never build against.
+    let error = NwcError {
+        code: NwcErrorCode::QuotaExceeded,
+        message: "over the limit".to_string(),
+    };
+    let reply = WalletConnectErrorResponse {
+        result_type: "pay_invoice",
+        error: &error,
+        result: (),
+    };
+    assert_eq!(
+        serde_json::to_string(&reply).expect("serializes"),
+        r#"{"result_type":"pay_invoice","error":{"code":"QUOTA_EXCEEDED","message":"over the limit"},"result":null}"#
+    );
+}
+
+#[test]
+fn test_error_codes_use_the_nip47_names() {
+    for (code, wire) in [
+        (NwcErrorCode::NotImplemented, "NOT_IMPLEMENTED"),
+        (NwcErrorCode::InsufficientBalance, "INSUFFICIENT_BALANCE"),
+        (NwcErrorCode::QuotaExceeded, "QUOTA_EXCEEDED"),
+        (NwcErrorCode::PaymentFailed, "PAYMENT_FAILED"),
+        (NwcErrorCode::Internal, "INTERNAL"),
+        (NwcErrorCode::Other, "OTHER"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(code).expect("serializes"),
+            serde_json::json!(wire)
+        );
+    }
+}
+
+#[test]
+fn test_limit_refusals_report_their_codes() {
+    let over = signed_invoice(Some(NWC_DEFAULT_MAX_PAYMENT_MSATS + 1));
+    let err = check_nwc_payment_limit(&over, NWC_DEFAULT_MAX_PAYMENT_MSATS).unwrap_err();
+    assert_eq!(err.code, NwcErrorCode::QuotaExceeded);
+
+    let amountless = signed_invoice(None);
+    let err = check_nwc_payment_limit(&amountless, NWC_DEFAULT_MAX_PAYMENT_MSATS).unwrap_err();
+    assert_eq!(err.code, NwcErrorCode::Other);
+}
+
+#[tokio::test]
+async fn test_daily_budget_refusal_reports_quota_exceeded() {
+    use fedimint_core::db::{mem_impl::MemDatabase, Database};
+    use fedimint_core::module::registry::ModuleDecoderRegistry;
+
+    let db = Database::new(MemDatabase::new(), ModuleDecoderRegistry::default());
+    // A payment that fits is let through; once spending is recorded, the
+    // next one that would cross the budget is refused as a quota.
+    assert!(check_nwc_budget(&db, 1_000, NWC_DEFAULT_DAILY_BUDGET_MSATS)
+        .await
+        .is_ok());
+    record_nwc_spend(&db, NWC_DEFAULT_DAILY_BUDGET_MSATS - 1_000).await;
+    let err = check_nwc_budget(&db, 1_001, NWC_DEFAULT_DAILY_BUDGET_MSATS)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, NwcErrorCode::QuotaExceeded);
+    assert!(err.message.contains("daily budget"), "got: {err}");
+}
+
+#[test]
+fn test_payment_failures_are_told_apart_from_bad_input() {
+    use crate::app_error::EcashAppError;
+
+    for (err, code) in [
+        (
+            EcashAppError::InsufficientBalance {
+                needed_msats: 2,
+                have_msats: 1,
+            },
+            NwcErrorCode::InsufficientBalance,
+        ),
+        (EcashAppError::NoRouteFound, NwcErrorCode::PaymentFailed),
+        (
+            EcashAppError::NoGatewaysAvailable,
+            NwcErrorCode::PaymentFailed,
+        ),
+        (
+            EcashAppError::PaymentRefunded("gateway refused".to_string()),
+            NwcErrorCode::PaymentFailed,
+        ),
+        (
+            EcashAppError::Other("anything".to_string()),
+            NwcErrorCode::PaymentFailed,
+        ),
+        (
+            EcashAppError::InvalidInvoice("bad".to_string()),
+            NwcErrorCode::Other,
+        ),
+        (EcashAppError::ExpiredInvoice, NwcErrorCode::Other),
+    ] {
+        let message = err.to_string();
+        let nwc = NwcError::from_payment_error(&err);
+        assert_eq!(nwc.code, code, "for {err:?}");
+        assert_eq!(nwc.message, message);
+    }
+}
+
+#[test]
+fn test_unparseable_requests_that_name_a_method_get_an_answer() {
+    let (method, err) = unparseable_request_error(r#"{"method":"make_invoice","params":{}}"#)
+        .expect("an unsupported method is answered");
+    assert_eq!(method, "make_invoice");
+    assert_eq!(err.code, NwcErrorCode::NotImplemented);
+
+    // A supported method with unusable params is the client's mistake, not a
+    // missing feature.
+    let (method, err) = unparseable_request_error(r#"{"method":"get_balance"}"#)
+        .expect("a malformed supported request is answered");
+    assert_eq!(method, "get_balance");
+    assert_eq!(err.code, NwcErrorCode::Other);
+    let (_, err) = unparseable_request_error(r#"{"method":"pay_invoice","params":{}}"#)
+        .expect("missing invoice is answered");
+    assert_eq!(err.code, NwcErrorCode::Other);
+
+    // Without a method there is no result_type to reply under.
+    for raw in ["not json", r#"{"params":{}}"#, r#"{"method":42}"#, "[]"] {
+        assert!(unparseable_request_error(raw).is_none(), "answered {raw:?}");
+    }
 }

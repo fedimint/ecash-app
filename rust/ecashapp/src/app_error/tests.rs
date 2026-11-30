@@ -1,3 +1,7 @@
+use fedimint_client::error::{InsufficientBalanceError, TransactionSubmitError};
+use fedimint_core::Amount;
+use fedimint_ln_client::PayBolt11InvoiceError;
+
 use super::{classify_anyhow, classify_display, classify_string, EcashAppError};
 
 /// The zeroes the `InsufficientBalance` rule synthesizes: the message it
@@ -157,7 +161,7 @@ fn wrappers_share_the_classification() {
         EcashAppError::FederationOffline
     );
     assert_eq!(
-        EcashAppError::from_display("request timed out"),
+        EcashAppError::from_display(std::io::Error::other("request timed out")),
         EcashAppError::Timeout
     );
 
@@ -166,4 +170,22 @@ fn wrappers_share_the_classification() {
     let err = anyhow::anyhow!("gateway is offline").context("paying invoice");
     assert_eq!(classify_anyhow(&err), EcashAppError::GatewayOffline);
     assert_eq!(EcashAppError::from(err), EcashAppError::GatewayOffline);
+}
+
+/// Fedimint's typed errors put the specific cause in `source()` behind a
+/// generic top-level message, so `from_display` must classify the whole chain.
+#[test]
+fn from_display_classifies_the_source_chain() {
+    let err = PayBolt11InvoiceError::Transaction(TransactionSubmitError::InsufficientFunds(
+        InsufficientBalanceError {
+            requested_amount: Amount::from_msats(2_000),
+            total_amount: Amount::from_msats(1_000),
+        },
+    ));
+    assert_eq!(
+        err.to_string(),
+        "The payment transaction could not be submitted",
+        "precondition: the cause is only in the source chain"
+    );
+    assert_eq!(EcashAppError::from_display(err), UNKNOWN_BALANCE);
 }

@@ -1,3 +1,4 @@
+use fedimint_core::util::FmtCompact;
 use flutter_rust_bridge::frb;
 use serde::Serialize;
 
@@ -106,9 +107,14 @@ impl EcashAppError {
         EcashAppError::Other(msg.into())
     }
 
-    /// Convenience: classify any `Display` error into an EcashAppError.
-    pub fn from_display<E: std::fmt::Display>(err: E) -> Self {
-        classify_string(&err.to_string())
+    /// Convenience: classify a typed error into an EcashAppError.
+    ///
+    /// Classifies the whole `source()` chain, not just the top-level message:
+    /// Fedimint's typed errors keep the specific cause out of their own
+    /// `Display` (e.g. "The payment transaction could not be submitted" wrapping
+    /// "Insufficient funds"), so `to_string()` alone would miss it.
+    pub fn from_display<E: std::error::Error>(err: E) -> Self {
+        classify_string(&err.fmt_compact().to_string())
     }
 }
 

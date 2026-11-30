@@ -16,6 +16,7 @@ use fedimint_api_client::api::{DynGlobalApi, DynModuleApi, FederationApiExt, Fed
 use fedimint_bip39::{Bip39RootSecretStrategy, Language, Mnemonic};
 use fedimint_client::{
     db::ChronologicalOperationLogKey,
+    error::TransactionSubmitError,
     module::{
         module::{recovery::RecoveryProgress, ClientModule as _},
         oplog::OperationLogEntry,
@@ -1487,10 +1488,8 @@ impl Multimint {
             .await;
         for (id, _) in configs {
             let client_db = self.get_client_database(&id.id);
-            let connectors = ConnectorRegistry::build_from_client_defaults()
-                .bind()
-                .await?;
-            let mut client_builder = Client::builder().await?;
+            let connectors = ConnectorRegistry::build_from_client_defaults().bind().await;
+            let mut client_builder = Client::builder().await;
             client_builder.with_module_inits(self.modules.clone());
             let global_root_secret = Bip39RootSecretStrategy::<12>::to_root_secret(&self.mnemonic);
             let client = client_builder
@@ -3247,16 +3246,14 @@ impl Multimint {
         tasks: &TaskGroup,
     ) -> anyhow::Result<ClientHandleArc> {
         info_to_flutter(format!("Building new client. type: {client_type}")).await;
-        let connectors = ConnectorRegistry::build_from_client_defaults()
-            .bind()
-            .await?;
+        let connectors = ConnectorRegistry::build_from_client_defaults().bind().await;
         let client_db = match client_type {
             ClientType::Temporary => MemDatabase::new().into(),
             _ => self.get_client_database(federation_id),
         };
 
         let global_root_secret = Bip39RootSecretStrategy::<12>::to_root_secret(&self.mnemonic);
-        let mut client_builder = Client::builder().await?;
+        let mut client_builder = Client::builder().await;
         client_builder.with_module_inits(self.modules.clone());
 
         // A join usually follows a preview of the same federation, which has
@@ -3286,7 +3283,7 @@ impl Multimint {
                                 config,
                                 invite_code.api_secret(),
                             )
-                            .await?
+                            .await
                     }
                     None => {
                         client_builder
@@ -3356,7 +3353,7 @@ impl Multimint {
                             )
                             .await
                             {
-                                Ok(preview) => preview,
+                                Ok(preview) => preview?,
                                 Err(error) => {
                                     return Err(anyhow!(
                                         "Timed out getting federation preview: {error}"
@@ -3365,7 +3362,7 @@ impl Multimint {
                             }
                         }
                     };
-                    preview?
+                    preview
                         .join(
                             client_db,
                             fedimint_client::RootSecret::StandardDoubleDerive(global_root_secret),
@@ -3553,7 +3550,7 @@ impl Multimint {
             .client
             .clone();
         info_to_flutter("Waiting for all active state machines...").await;
-        new_client.wait_for_all_active_state_machines().await?;
+        new_client.wait_for_all_active_state_machines().await;
 
         // Every recovery passes through here once it has finished, and the
         // balance at this point is exactly what it restored: the state machines
@@ -3760,7 +3757,7 @@ impl Multimint {
                     |amount: Amount| routing_info.send_fee_minimum.add_to(amount.msats),
                     |contract: Amount| lnv2.send_fee_quote(contract),
                 )
-                .await
+                .await?
                 .ok_or_else(too_low)?
             } else {
                 lnv2.spendable_amount(balance, Some(gateway)).await?
@@ -3782,7 +3779,7 @@ impl Multimint {
                     |amount: Amount| amount,
                     |contract: Amount| lnv1.send_fee_quote(contract),
                 )
-                .await
+                .await?
                 .ok_or_else(too_low)?
             } else {
                 // Quote against the picked gateway's announcement. If it isn't
@@ -4574,7 +4571,10 @@ impl Multimint {
                 ReceiveOperationState::Failure => {
                     final_state = FinalReceiveOperationState::Failure;
                 }
-                _ => {}
+                ReceiveOperationState::Uneconomical => {
+                    final_state = FinalReceiveOperationState::Uneconomical;
+                }
+                ReceiveOperationState::Pending | ReceiveOperationState::Claiming => {}
             }
         }
 
@@ -7441,15 +7441,13 @@ impl Multimint {
             .invite_code(peer.into())
             .await
             .ok_or(anyhow!("Peer does not exist"))?;
-        let connectors = ConnectorRegistry::build_from_client_defaults()
-            .bind()
-            .await?;
-        DynGlobalApi::new_admin(
+        let connectors = ConnectorRegistry::build_from_client_defaults().bind().await;
+        Ok(DynGlobalApi::new_admin(
             connectors,
             peer.into(),
             invite.url(),
             invite.api_secret().as_deref(),
-        )
+        ))
     }
 
     /// Verify guardian admin credentials against the `auth` endpoint, which
@@ -7979,7 +7977,7 @@ fn read_meta_string(custom_meta: &serde_json::Value, key: &str) -> Option<String
 async fn solve_gross_for_net<F, Fut>(requested: u64, quote: F) -> anyhow::Result<(u64, u64)>
 where
     F: Fn(Amount) -> Fut,
-    Fut: std::future::Future<Output = anyhow::Result<FeeQuote>>,
+    Fut: std::future::Future<Output = Result<FeeQuote, TransactionSubmitError>>,
 {
     let mut gross = requested;
     let mut fee = 0;

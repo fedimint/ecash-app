@@ -1,4 +1,4 @@
-use nostr_sdk::ToBech32;
+use nostr_sdk::prelude::{FinalizeEvent, ToBech32};
 use std::{
     collections::{BTreeMap, HashSet},
     str::FromStr,
@@ -7,7 +7,9 @@ use std::{
 };
 
 use crate::{
-    anyhow, await_send, balance,
+    anyhow,
+    app_error::EcashAppError,
+    await_send, balance,
     db::{
         Contact, ContactCursor, ContactKey, ContactKeyPrefix, ContactSyncConfig,
         ContactSyncConfigKey, NostrRelaysKey, NostrRelaysKeyPrefix, NostrWalletConnectKeyPrefix,
@@ -140,7 +142,7 @@ async fn check_nwc_budget(
     db: &Database,
     amount_msats: u64,
     budget_msats: u64,
-) -> anyhow::Result<()> {
+) -> Result<(), NwcError> {
     let stored = db
         .begin_transaction_nc()
         .await
@@ -150,10 +152,13 @@ async fn check_nwc_budget(
 
     let would_total = spent.saturating_add(amount_msats);
     if would_total > budget_msats {
-        bail!(
-            "NWC pay_invoice: {amount_msats} msat would put this wallet at {would_total} msat \
-             against a {budget_msats} msat daily budget ({spent} msat already spent)"
-        );
+        return Err(NwcError::new(
+            NwcErrorCode::QuotaExceeded,
+            format!(
+                "NWC pay_invoice: {amount_msats} msat would put this wallet at {would_total} msat \
+                 against a {budget_msats} msat daily budget ({spent} msat already spent)"
+            ),
+        ));
     }
     Ok(())
 }
@@ -188,19 +193,23 @@ const NWC_RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// Takes the limit rather than reading it so the rule stays a pure function of
 /// its inputs, and so the caller decides when the value is read.
-fn check_nwc_payment_limit(bolt11: &Bolt11Invoice, max_msats: u64) -> anyhow::Result<()> {
+fn check_nwc_payment_limit(bolt11: &Bolt11Invoice, max_msats: u64) -> Result<(), NwcError> {
     match bolt11.amount_milli_satoshis() {
-        Some(msats) if msats > max_msats => bail!(
-            "NWC pay_invoice: invoice is for {msats} msat, over the \
-             {max_msats} msat limit for wallet-connect payments"
-        ),
+        Some(msats) if msats > max_msats => Err(NwcError::new(
+            NwcErrorCode::QuotaExceeded,
+            format!(
+                "NWC pay_invoice: invoice is for {msats} msat, over the \
+                 {max_msats} msat limit for wallet-connect payments"
+            ),
+        )),
         Some(_) => Ok(()),
         // An amountless invoice carries no ceiling of its own — the gateway
         // would settle it for whatever the payee asks — so accepting one would
         // defeat the limit entirely.
-        None => bail!(
-            "NWC pay_invoice: invoice has no amount, which is not supported over wallet connect"
-        ),
+        None => Err(NwcError::new(
+            NwcErrorCode::Other,
+            "NWC pay_invoice: invoice has no amount, which is not supported over wallet connect",
+        )),
     }
 }
 
@@ -229,6 +238,100 @@ impl WalletConnectRequest {
     }
 }
 
+/// The NIP-47 error codes this wallet reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum NwcErrorCode {
+    /// The method is not one this wallet supports.
+    NotImplemented,
+    /// The federation balance cannot cover the payment.
+    InsufficientBalance,
+    /// The payment is over the per-payment limit or the daily budget.
+    QuotaExceeded,
+    /// The payment was attempted and did not go through.
+    PaymentFailed,
+    /// Something went wrong on the wallet's side.
+    Internal,
+    /// The request itself is unusable, e.g. an unparseable invoice.
+    Other,
+}
+
+/// A request that failed, reported to the paired app so it can show why
+/// instead of waiting for a reply that never comes.
+#[derive(Debug, Serialize)]
+pub struct NwcError {
+    pub code: NwcErrorCode,
+    pub message: String,
+}
+
+impl NwcError {
+    fn new(code: NwcErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// Classifies a failed payment. Bad input is the client's to fix, so it
+    /// is told apart from a payment that simply did not go through.
+    fn from_payment_error(err: &EcashAppError) -> Self {
+        let code = match err {
+            EcashAppError::InsufficientBalance { .. } => NwcErrorCode::InsufficientBalance,
+            EcashAppError::InvalidInvoice(_) | EcashAppError::ExpiredInvoice => NwcErrorCode::Other,
+            EcashAppError::NoRouteFound
+            | EcashAppError::GatewayOffline
+            | EcashAppError::NoGatewaysAvailable
+            | EcashAppError::FederationOffline
+            | EcashAppError::PaymentRefunded(_)
+            | EcashAppError::Timeout
+            | EcashAppError::Other(_) => NwcErrorCode::PaymentFailed,
+            // Not produced by a Lightning payment.
+            EcashAppError::InvalidEcash(_)
+            | EcashAppError::EcashAlreadySpent
+            | EcashAppError::InvalidBitcoinAddress(_)
+            | EcashAppError::InvalidLightningAddress(_)
+            | EcashAppError::LnurlAmountMismatch { .. } => NwcErrorCode::Internal,
+        };
+        Self::new(code, err.to_string())
+    }
+}
+
+impl std::fmt::Display for NwcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}: {}", self.code, self.message)
+    }
+}
+
+/// The NIP-47 error reply: `result_type` names the method that failed and
+/// `result` is `null`.
+#[derive(Debug, Serialize)]
+struct WalletConnectErrorResponse<'a> {
+    result_type: &'a str,
+    error: &'a NwcError,
+    /// Serializes as `null`, which NIP-47 requires alongside an error.
+    result: (),
+}
+
+/// The error to answer a request with when it does not parse.
+///
+/// Anything that names a method gets an answer: `NOT_IMPLEMENTED` for a
+/// method this wallet lacks, `OTHER` for a supported one with bad params.
+/// Content that does not even say which method it is gets none, since the
+/// reply would have no `result_type`.
+fn unparseable_request_error(decrypted: &str) -> Option<(String, NwcError)> {
+    let value: serde_json::Value = serde_json::from_str(decrypted).ok()?;
+    let method = value.get("method")?.as_str()?.to_string();
+    let error = if NWC_SUPPORTED_METHODS.contains(&method.as_str()) {
+        NwcError::new(NwcErrorCode::Other, format!("Invalid params for {method}"))
+    } else {
+        NwcError::new(
+            NwcErrorCode::NotImplemented,
+            format!("{method} is not supported by this wallet"),
+        )
+    };
+    Some((method, error))
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result_type", content = "result")]
 pub enum WalletConnectResponse {
@@ -247,11 +350,11 @@ pub enum WalletConnectResponse {
 
 #[derive(Clone)]
 pub(crate) struct NostrClient {
-    nostr_client: nostr_sdk::Client,
+    nostr_client: nostr_sdk::prelude::Client,
     public_federations: Arc<RwLock<Vec<PublicFederation>>>,
     task_group: TaskGroup,
     db: Database,
-    keys: nostr_sdk::Keys,
+    keys: nostr_sdk::prelude::Keys,
     nwc_listeners: Arc<RwLock<BTreeMap<FederationId, oneshot::Sender<()>>>>,
     /// Whether NWC listens in this process at all.
     ///
@@ -268,18 +371,11 @@ impl NostrClient {
         is_desktop: bool,
     ) -> anyhow::Result<NostrClient> {
         let start = Instant::now();
-        // We need to derive a Nostr key from the Fedimint secret.
-        // Currently we are using 1/0 as the derivation path, as it does not clash with anything used internally in
-        // Fedimint.
         let entropy = Client::load_decodable_client_secret::<Vec<u8>>(&db).await?;
         let mnemonic = Mnemonic::from_entropy(&entropy)?;
-        let global_root_secret = Bip39RootSecretStrategy::<12>::to_root_secret(&mnemonic);
-        let nostr_root_secret = global_root_secret.child_key(ChildId(1));
-        let nostr_key_secret = nostr_root_secret.child_key(ChildId(0));
-        let keypair = nostr_key_secret.to_secp_key(fedimint_core::secp256k1::SECP256K1);
-        let keys = nostr_sdk::Keys::new(keypair.secret_key().into());
+        let keys = Self::derive_keys(&mnemonic)?;
 
-        let client = nostr_sdk::Client::builder().signer(keys.clone()).build();
+        let client = Self::client_for(&keys);
 
         let nostr_client = NostrClient {
             nostr_client: client,
@@ -321,6 +417,34 @@ impl NostrClient {
 
         info_to_flutter(format!("Initialized Nostr client in {:?}", start.elapsed())).await;
         Ok(nostr_client)
+    }
+
+    /// The wallet's Nostr identity, derived from the seed at 1/0, a path that
+    /// does not clash with anything Fedimint uses internally.
+    ///
+    /// The invite code backup is published under this key, so it must never
+    /// change for a given seed.
+    fn derive_keys(mnemonic: &Mnemonic) -> anyhow::Result<nostr_sdk::prelude::Keys> {
+        let global_root_secret = Bip39RootSecretStrategy::<12>::to_root_secret(mnemonic);
+        let nostr_key_secret = global_root_secret
+            .child_key(ChildId(1))
+            .child_key(ChildId(0));
+        let keypair = nostr_key_secret.to_secp_key(fedimint_core::secp256k1::SECP256K1);
+        // nostr links a newer secp256k1 than fedimint, so the key crosses as bytes.
+        let secret_key =
+            nostr_sdk::prelude::SecretKey::from_slice(&keypair.secret_key().secret_bytes())?;
+        Ok(nostr_sdk::prelude::Keys::new(secret_key))
+    }
+
+    /// A client that answers NIP-42 `AUTH` challenges with `keys`. Signing is
+    /// otherwise done per event with [`FinalizeEvent`]; the client itself no
+    /// longer holds a signer.
+    ///
+    /// [`FinalizeEvent`]: nostr_sdk::prelude::FinalizeEvent
+    fn client_for(keys: &nostr_sdk::prelude::Keys) -> nostr_sdk::prelude::Client {
+        nostr_sdk::prelude::Client::builder()
+            .authenticator(nostr_sdk::prelude::SignerAuthenticator::new(keys.clone()))
+            .build()
     }
 
     /// Drop any pre-V2 NWC records. Those stored one keypair used as both the
@@ -404,7 +528,7 @@ impl NostrClient {
             bail!("Relay already added");
         }
 
-        let Ok(relay) = self.nostr_client.relay(relay_uri.clone()).await else {
+        let Ok(Some(relay)) = self.nostr_client.relay(relay_uri.clone()).await else {
             bail!("Could not get relay");
         };
 
@@ -413,7 +537,7 @@ impl NostrClient {
 
         let status = relay.status();
         match status {
-            nostr_sdk::RelayStatus::Connected => {
+            nostr_sdk::prelude::RelayStatus::Connected => {
                 info_to_flutter(format!("Connected to relay {}", relay_uri.clone())).await;
 
                 let mut dbtx = self.db.begin_transaction().await;
@@ -487,15 +611,29 @@ impl NostrClient {
         relays
     }
 
-    async fn broadcast_nwc_info(nostr_client: &nostr_sdk::Client, federation_id: &FederationId) {
+    async fn broadcast_nwc_info(
+        nostr_client: &nostr_sdk::prelude::Client,
+        keys: &nostr_sdk::prelude::Keys,
+        federation_id: &FederationId,
+    ) {
         let supported_methods = NWC_SUPPORTED_METHODS.join(" ");
-        let event_builder =
-            nostr_sdk::EventBuilder::new(nostr_sdk::Kind::WalletConnectInfo, supported_methods);
-        match nostr_client.send_event_builder(event_builder).await {
-            Ok(event_id) => {
-                let hexid = event_id.to_hex();
-                let success = event_id.success;
-                let failed = event_id.failed;
+        let event = match nostr_sdk::prelude::EventBuilder::new(
+            nostr_sdk::prelude::Kind::WalletConnectInfo,
+            supported_methods,
+        )
+        .finalize(keys)
+        {
+            Ok(event) => event,
+            Err(e) => {
+                info_to_flutter(format!("Error signing WalletConnectInfo event: {e:?}")).await;
+                return;
+            }
+        };
+        match nostr_client.send_event(&event).await {
+            Ok(output) => {
+                let hexid = output.id().to_hex();
+                let success = output.success;
+                let failed = output.failed;
                 info_to_flutter(format!("FederationId: {federation_id} Successfully broadcasted WalletConnectInfo: {hexid} Success: {success:?} Failed: {failed:?}")).await;
             }
             Err(e) => {
@@ -540,23 +678,22 @@ impl NostrClient {
         federation_id: &FederationId,
         nwc_config: NostrWalletConnectV2Config,
     ) {
-        let Ok(secret_key) = nostr_sdk::SecretKey::from_slice(&nwc_config.service_secret_key)
+        let Ok(secret_key) =
+            nostr_sdk::prelude::SecretKey::from_slice(&nwc_config.service_secret_key)
         else {
             error_to_flutter("NWC service key is corrupt; not listening").await;
             return;
         };
-        let Ok(client_secret_key) = nostr_sdk::SecretKey::from_slice(&nwc_config.client_secret_key)
+        let Ok(client_secret_key) =
+            nostr_sdk::prelude::SecretKey::from_slice(&nwc_config.client_secret_key)
         else {
             error_to_flutter("NWC client key is corrupt; not listening").await;
             return;
         };
-        let keys =
-            nostr_sdk::Keys::new_with_ctx(fedimint_core::secp256k1::SECP256K1, secret_key.clone());
+        let keys = nostr_sdk::prelude::Keys::new(secret_key.clone());
         // The one client we paired with. Any other author is rejected outright.
-        let authorized_client =
-            nostr_sdk::Keys::new_with_ctx(fedimint_core::secp256k1::SECP256K1, client_secret_key)
-                .public_key;
-        let nostr_client = nostr_sdk::Client::builder().signer(keys.clone()).build();
+        let authorized_client = nostr_sdk::prelude::Keys::new(client_secret_key).public_key();
+        let nostr_client = Self::client_for(&keys);
 
         let relay = nwc_config.relay.clone();
         if let Err(e) = nostr_client.add_relay(relay.clone()).await {
@@ -568,7 +705,7 @@ impl NostrClient {
             return;
         }
 
-        let Ok(relay) = nostr_client.relay(relay).await else {
+        let Ok(Some(relay)) = nostr_client.relay(relay).await else {
             info_to_flutter("Could not get relay").await;
             return;
         };
@@ -582,7 +719,7 @@ impl NostrClient {
         // and let the caller decide — the listener is restarted when the
         // foreground service or the app starts again.
         relay.wait_for_connection(NWC_RELAY_CONNECT_TIMEOUT).await;
-        if relay.status() != nostr_sdk::RelayStatus::Connected {
+        if relay.status() != nostr_sdk::prelude::RelayStatus::Connected {
             error_to_flutter(format!(
                 "Could not connect to the Nostr Wallet Connect relay {} within {}s; \
                  wallet connect is not running",
@@ -598,18 +735,22 @@ impl NostrClient {
         // addressed *to* this wallet service. Without the author bound we would
         // receive (and try to decrypt) every NWC request on the relay, and
         // without the p-tag bound we would receive other wallets' traffic.
-        let filter = nostr_sdk::Filter::new()
-            .kind(nostr_sdk::Kind::WalletConnectRequest)
+        let filter = nostr_sdk::prelude::Filter::new()
+            .kind(nostr_sdk::prelude::Kind::WalletConnectRequest)
             .author(authorized_client)
-            .pubkey(keys.public_key);
-        let Ok(subscription_id) = nostr_client.subscribe(filter, None).await else {
+            .pubkey(keys.public_key());
+        // Taken before subscribing: the stream only carries notifications from
+        // the moment it is created, so a request delivered right after the
+        // subscription is confirmed must not land before we are listening.
+        let mut notifications = nostr_client.notifications();
+        let Ok(subscription) = nostr_client.subscribe(filter).await else {
             info_to_flutter("Error subscribing to WalletConnectRequest").await;
             return;
         };
+        let subscription_id = subscription.value;
 
-        Self::broadcast_nwc_info(&nostr_client, federation_id).await;
+        Self::broadcast_nwc_info(&nostr_client, &keys, federation_id).await;
 
-        let mut notifications = nostr_client.notifications();
         info_to_flutter(format!(
             "FederationId: {federation_id} Listening for NWC Requests..."
         ))
@@ -617,12 +758,12 @@ impl NostrClient {
 
         // Main event loop - runs until the notification stream is closed
         // (which happens when the foreground service is stopped)
-        while let Ok(notification) = notifications.recv().await {
-            let nostr_sdk::RelayPoolNotification::Event { event, .. } = notification else {
+        while let Some(notification) = notifications.next().await {
+            let nostr_sdk::prelude::ClientNotification::Event { event, .. } = notification else {
                 continue;
             };
 
-            if event.kind == nostr_sdk::Kind::WalletConnectRequest {
+            if event.kind == nostr_sdk::prelude::Kind::WalletConnectRequest {
                 let sender_pubkey = event.pubkey;
                 // A relay is free to ignore our filter, so re-check the author
                 // here. This is the authorization boundary: everything past it
@@ -633,31 +774,62 @@ impl NostrClient {
                     continue;
                 }
                 let Ok(decrypted) =
-                    nostr_sdk::nips::nip04::decrypt(&secret_key, &sender_pubkey, &event.content)
+                    nostr_sdk::prelude::nip04::decrypt(&secret_key, &sender_pubkey, &event.content)
                 else {
                     continue;
                 };
 
                 let Ok(request) = serde_json::from_str::<WalletConnectRequest>(&decrypted) else {
                     info_to_flutter("Error deserializing WalletConnectRequest").await;
+                    if let Some((method, error)) = unparseable_request_error(&decrypted) {
+                        Self::broadcast_error(
+                            &method,
+                            &error,
+                            &nostr_client,
+                            &keys,
+                            &sender_pubkey,
+                            event.id,
+                        )
+                        .await;
+                    }
                     continue;
                 };
 
                 // Method name only. The `PayInvoice` payload is a full bolt11
                 // invoice (amount, payment hash, description), which does not
                 // belong in a persistent log.
-                info_to_flutter(format!("WalletConnectRequest: {}", request.method_name())).await;
-                if let Err(err) = Self::handle_request(
-                    federation_id,
-                    &nostr_client,
-                    &keys,
-                    request,
-                    sender_pubkey,
-                    event.id,
-                )
-                .await
-                {
-                    info_to_flutter(format!("Error handling WalletConnectRequest: {err:?}")).await;
+                let method = request.method_name();
+                info_to_flutter(format!("WalletConnectRequest: {method}")).await;
+                match Self::handle_request(federation_id, request).await {
+                    Ok(response) => {
+                        if let Err(err) = Self::broadcast_response(
+                            &response,
+                            &nostr_client,
+                            &keys,
+                            &sender_pubkey,
+                            event.id,
+                        )
+                        .await
+                        {
+                            info_to_flutter(format!(
+                                "Error broadcasting WalletConnectResponse: {err:?}"
+                            ))
+                            .await;
+                        }
+                    }
+                    Err(error) => {
+                        info_to_flutter(format!("Error handling WalletConnectRequest: {error}"))
+                            .await;
+                        Self::broadcast_error(
+                            method,
+                            &error,
+                            &nostr_client,
+                            &keys,
+                            &sender_pubkey,
+                            event.id,
+                        )
+                        .await;
+                    }
                 }
             } else {
                 info_to_flutter(format!(
@@ -670,36 +842,77 @@ impl NostrClient {
 
         info_to_flutter(format!("Notification stream closed for {federation_id}")).await;
 
-        nostr_client.unsubscribe(&subscription_id).await;
+        // Best effort: the client is dropped right after, which closes the
+        // connection and the subscription with it.
+        if let Err(e) = nostr_client.unsubscribe(&subscription_id).await {
+            info_to_flutter(format!("Could not unsubscribe from NWC requests: {e:?}")).await;
+        }
 
         info_to_flutter(format!("FederationId: {federation_id} NWC Done listening")).await;
     }
 
-    async fn broadcast_response(
-        response: WalletConnectResponse,
-        nostr_client: &nostr_sdk::Client,
-        keys: &nostr_sdk::Keys,
-        sender_pubkey: &nostr_sdk::PublicKey,
-        request_event_id: nostr_sdk::EventId,
-    ) -> anyhow::Result<()> {
-        let content = serde_json::to_string(&response)?;
-        let encrypted_content =
-            nostr_sdk::nips::nip04::encrypt(keys.secret_key(), sender_pubkey, content.clone())?;
+    /// Answers a request with a NIP-47 error. Failing to send is only logged:
+    /// the paired app then falls back to its own timeout, as before errors
+    /// were reported at all.
+    async fn broadcast_error(
+        method: &str,
+        error: &NwcError,
+        nostr_client: &nostr_sdk::prelude::Client,
+        keys: &nostr_sdk::prelude::Keys,
+        sender_pubkey: &nostr_sdk::prelude::PublicKey,
+        request_event_id: nostr_sdk::prelude::EventId,
+    ) {
+        let response = WalletConnectErrorResponse {
+            result_type: method,
+            error,
+            result: (),
+        };
+        if let Err(err) = Self::broadcast_response(
+            &response,
+            nostr_client,
+            keys,
+            sender_pubkey,
+            request_event_id,
+        )
+        .await
+        {
+            info_to_flutter(format!(
+                "Error broadcasting WalletConnect error reply: {err:?}"
+            ))
+            .await;
+        }
+    }
 
-        let event_builder =
-            nostr_sdk::EventBuilder::new(nostr_sdk::Kind::WalletConnectResponse, encrypted_content)
-                .tag(nostr_sdk::Tag::public_key(keys.public_key))
-                .tag(nostr_sdk::Tag::event(request_event_id));
+    async fn broadcast_response(
+        response: &(impl Serialize + Sync),
+        nostr_client: &nostr_sdk::prelude::Client,
+        keys: &nostr_sdk::prelude::Keys,
+        sender_pubkey: &nostr_sdk::prelude::PublicKey,
+        request_event_id: nostr_sdk::prelude::EventId,
+    ) -> anyhow::Result<()> {
+        let content = serde_json::to_string(response)?;
+        let encrypted_content =
+            nostr_sdk::prelude::nip04::encrypt(keys.secret_key(), sender_pubkey, content.clone())?;
+
+        // Signed once, so every retry resends the same event rather than a
+        // fresh one with a new id and timestamp.
+        let event = nostr_sdk::prelude::EventBuilder::new(
+            nostr_sdk::prelude::Kind::WalletConnectResponse,
+            encrypted_content,
+        )
+        .tag(nostr_sdk::prelude::Tag::public_key(keys.public_key()))
+        .tag(nostr_sdk::prelude::Tag::event(request_event_id))
+        .finalize(keys)?;
 
         retry(
             "broadcast wallet response",
             fedimint_core::util::backoff_util::background_backoff(),
             || async {
-                match nostr_client.send_event_builder(event_builder.clone()).await {
-                    Ok(event_id) => {
-                        info_to_flutter(format!("Broadcasted WalletConnectResponse: {event_id:?}"))
+                match nostr_client.send_event(&event).await {
+                    Ok(output) => {
+                        info_to_flutter(format!("Broadcasted WalletConnectResponse: {output:?}"))
                             .await;
-                        if event_id.failed.is_empty() && !event_id.success.is_empty() {
+                        if output.failed.is_empty() && !output.success.is_empty() {
                             return Ok(());
                         }
                     }
@@ -718,59 +931,48 @@ impl NostrClient {
         Ok(())
     }
 
+    /// Works out the reply to an authorized request. Errors are returned
+    /// rather than logged so the caller can report them to the paired app.
     async fn handle_request(
         federation_id: &FederationId,
-        nostr_client: &nostr_sdk::Client,
-        keys: &nostr_sdk::Keys,
         request: WalletConnectRequest,
-        sender_pubkey: nostr_sdk::PublicKey,
-        request_event_id: nostr_sdk::EventId,
-    ) -> anyhow::Result<()> {
+    ) -> Result<WalletConnectResponse, NwcError> {
         match request {
             WalletConnectRequest::GetInfo {} => {
-                let all_federations = federations().await;
-                let federation_selector = all_federations
+                let network = federations()
+                    .await
+                    .into_iter()
+                    .find(|(selector, _)| selector.federation_id == *federation_id)
+                    .and_then(|(selector, _)| selector.network)
+                    .ok_or_else(|| {
+                        NwcError::new(
+                            NwcErrorCode::Internal,
+                            "The federation for this connection is not available",
+                        )
+                    })?;
+                let methods = NWC_SUPPORTED_METHODS
                     .iter()
-                    .find(|fed| fed.0.federation_id == *federation_id);
-                if let Some((selector, _)) = federation_selector {
-                    let network = selector.network.clone().expect("Network is not set");
-                    let supported_methods = NWC_SUPPORTED_METHODS
-                        .iter()
-                        .map(|s| s.to_string())
-                        .collect::<Vec<_>>();
-                    let response = WalletConnectResponse::GetInfo {
-                        network,
-                        methods: supported_methods,
-                    };
-                    Self::broadcast_response(
-                        response,
-                        nostr_client,
-                        keys,
-                        &sender_pubkey,
-                        request_event_id,
-                    )
-                    .await?;
-                }
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>();
+                Ok(WalletConnectResponse::GetInfo { network, methods })
             }
             WalletConnectRequest::GetBalance {} => {
-                let balance = balance(federation_id).await?;
-                let response = WalletConnectResponse::GetBalance { balance };
-                Self::broadcast_response(
-                    response,
-                    nostr_client,
-                    keys,
-                    &sender_pubkey,
-                    request_event_id,
-                )
-                .await?;
+                let balance = balance(federation_id)
+                    .await
+                    .map_err(|e| NwcError::new(NwcErrorCode::Internal, format!("{e:#}")))?;
+                Ok(WalletConnectResponse::GetBalance { balance })
             }
             WalletConnectRequest::PayInvoice { invoice } => {
                 // Bound the request before doing any work for it. Parsing is
                 // local, so an oversized or unbounded invoice is rejected
                 // without the gateway round trips `payment_preview_with_gateways`
                 // would otherwise perform on the caller's behalf.
-                let bolt11 = Bolt11Invoice::from_str(&invoice)
-                    .map_err(|e| anyhow!("NWC pay_invoice: could not parse invoice: {e}"))?;
+                let bolt11 = Bolt11Invoice::from_str(&invoice).map_err(|e| {
+                    NwcError::new(
+                        NwcErrorCode::Other,
+                        format!("NWC pay_invoice: could not parse invoice: {e}"),
+                    )
+                })?;
                 let db = crate::get_db();
                 let limits = nwc_limits(&db).await;
                 check_nwc_payment_limit(&bolt11, limits.max_payment_msats)?;
@@ -784,12 +986,12 @@ impl NostrClient {
                 )
                 .await?;
 
-                let payment_preview =
-                    payment_preview_with_gateways(federation_id, invoice.clone()).await?;
-                let preview = payment_preview
-                    .gateway_previews
-                    .first()
-                    .ok_or(anyhow!("Not gateways available"))?;
+                let payment_preview = payment_preview_with_gateways(federation_id, invoice.clone())
+                    .await
+                    .map_err(|e| NwcError::from_payment_error(&EcashAppError::from(e)))?;
+                let preview = payment_preview.gateway_previews.first().ok_or_else(|| {
+                    NwcError::from_payment_error(&EcashAppError::NoGatewaysAvailable)
+                })?;
                 let gateway = &preview.gateway;
                 info_to_flutter(format!(
                     "Processing NWC PayInvoice. PaymentPreview Gateway: {} IsLNv2: {}",
@@ -806,29 +1008,20 @@ impl NostrClient {
                     preview.gateway_fee,
                     None,
                 )
-                .await?;
-                let final_state = await_send(federation_id, operation_id).await;
-                match final_state {
+                .await
+                .map_err(|e| NwcError::from_payment_error(&e))?;
+                match await_send(federation_id, operation_id).await {
                     LightningSendOutcome::Success(preimage) => {
                         record_nwc_spend(&db, preview.amount_with_fees).await;
-                        let response = WalletConnectResponse::PayInvoice { preimage };
-                        Self::broadcast_response(
-                            response,
-                            nostr_client,
-                            keys,
-                            &sender_pubkey,
-                            request_event_id,
-                        )
-                        .await?;
+                        Ok(WalletConnectResponse::PayInvoice { preimage })
                     }
                     LightningSendOutcome::Failure(err) => {
                         info_to_flutter(format!("NWC Payment Failure: {err}")).await;
+                        Err(NwcError::from_payment_error(&err))
                     }
                 }
             }
         }
-
-        Ok(())
     }
 
     pub async fn get_public_federations(&mut self, force_update: bool) -> Vec<PublicFederation> {
@@ -854,14 +1047,15 @@ impl NostrClient {
             std::collections::HashMap::new();
 
         // Source 1: live nostr announcements (kind 38173).
-        let filter = nostr_sdk::Filter::new().kind(nostr_sdk::Kind::from(38173));
+        let filter = nostr_sdk::prelude::Filter::new().kind(nostr_sdk::prelude::Kind::from(38173));
         match self
             .nostr_client
-            .fetch_events(filter, Duration::from_secs(1))
+            .fetch_events(filter)
+            .timeout(Duration::from_secs(1))
             .await
         {
             Ok(events) => {
-                let all_events = events.to_vec();
+                let all_events: Vec<_> = events.into_iter().collect();
                 info_to_flutter(format!(
                     "Fetched {} federation announcement(s) (kind 38173) from nostr",
                     all_events.len()
@@ -989,7 +1183,7 @@ impl NostrClient {
     }
 
     pub async fn get_backup_invite_codes(&self) -> Vec<String> {
-        let pubkey = self.keys.public_key;
+        let pubkey = self.keys.public_key();
         info_to_flutter(format!("Getting backup invite codes for {}", pubkey)).await;
 
         get_event_bus()
@@ -1005,20 +1199,18 @@ impl NostrClient {
             ))
             .await;
 
-        let filter = nostr_sdk::Filter::new()
+        let filter = nostr_sdk::prelude::Filter::new()
             .author(pubkey)
-            .kind(nostr_sdk::Kind::from(30000))
+            .kind(nostr_sdk::prelude::Kind::from(30000))
             .custom_tag(
-                nostr_sdk::SingleLetterTag {
-                    character: nostr_sdk::Alphabet::D,
-                    uppercase: false,
-                },
+                nostr_sdk::prelude::SingleLetterTag::LOWERCASE_D,
                 "fedimint-backup",
             );
         let mut invite_codes: Vec<String> = Vec::new();
         match self
             .nostr_client
-            .fetch_events(filter, Duration::from_secs(60))
+            .fetch_events(filter)
+            .timeout(Duration::from_secs(60))
             .await
         {
             Ok(events) => {
@@ -1027,9 +1219,9 @@ impl NostrClient {
                         NostrRecoveryPhase::DecryptingInvites,
                     ))
                     .await;
-                let all_events = events.to_vec();
+                let all_events: Vec<_> = events.into_iter().collect();
                 for event in all_events {
-                    if let Ok(decrypted) = nostr_sdk::nips::nip04::decrypt(
+                    if let Ok(decrypted) = nostr_sdk::prelude::nip04::decrypt(
                         self.keys.secret_key(),
                         &pubkey,
                         event.content,
@@ -1083,12 +1275,13 @@ impl NostrClient {
     /// rendered the same way here and at pairing time so the connection URI is
     /// stable across restarts.
     fn connection_info(config: &NostrWalletConnectV2Config) -> Option<NWCConnectionInfo> {
-        let service_secret = nostr_sdk::SecretKey::from_slice(&config.service_secret_key).ok()?;
-        let client_secret = nostr_sdk::SecretKey::from_slice(&config.client_secret_key).ok()?;
-        let service_keys =
-            nostr_sdk::Keys::new_with_ctx(fedimint_core::secp256k1::SECP256K1, service_secret);
+        let service_secret =
+            nostr_sdk::prelude::SecretKey::from_slice(&config.service_secret_key).ok()?;
+        let client_secret =
+            nostr_sdk::prelude::SecretKey::from_slice(&config.client_secret_key).ok()?;
+        let service_keys = nostr_sdk::prelude::Keys::new(service_secret);
         Some(NWCConnectionInfo {
-            public_key: service_keys.public_key.to_hex(),
+            public_key: service_keys.public_key().to_hex(),
             relay: config.relay.clone(),
             secret: client_secret.to_secret_hex(),
         })
@@ -1104,8 +1297,8 @@ impl NostrClient {
         // Two separate identities: the service key stays here, the client key
         // is what we hand out. Reusing one keypair for both would put this
         // wallet's own secret in the connection URI.
-        let service_keys = nostr_sdk::Keys::generate();
-        let client_keys = nostr_sdk::Keys::generate();
+        let service_keys = nostr_sdk::prelude::Keys::generate();
+        let client_keys = nostr_sdk::prelude::Keys::generate();
         let nwc_config = NostrWalletConnectV2Config {
             service_secret_key: service_keys
                 .secret_key()
@@ -1124,7 +1317,7 @@ impl NostrClient {
 
         dbtx.commit_tx().await;
 
-        let public_key = service_keys.public_key.to_hex();
+        let public_key = service_keys.public_key().to_hex();
         if is_desktop {
             self.spawn_listen_for_nwc(&federation_id, nwc_config).await;
         }
@@ -1223,8 +1416,11 @@ impl NostrClient {
         let relays = Self::get_or_insert_default_relays(self.db.clone()).await;
         let mut relays_and_status = Vec::new();
         for uri in relays {
-            if let Ok(relay) = self.nostr_client.relay(uri.clone()).await {
-                relays_and_status.push((uri, relay.status() == nostr_sdk::RelayStatus::Connected));
+            if let Ok(Some(relay)) = self.nostr_client.relay(uri.clone()).await {
+                relays_and_status.push((
+                    uri,
+                    relay.status() == nostr_sdk::prelude::RelayStatus::Connected,
+                ));
             } else {
                 relays_and_status.push((uri, false));
             }
@@ -1236,33 +1432,31 @@ impl NostrClient {
     pub async fn backup_invite_codes(&self, invite_codes: Vec<String>) -> anyhow::Result<()> {
         self.nostr_client.connect().await;
 
-        let pubkey = self.keys.public_key;
+        let pubkey = self.keys.public_key();
         let serialized_invite_codes = invite_codes.join(",");
-        let encrypted_content = nostr_sdk::nips::nip04::encrypt(
+        let encrypted_content = nostr_sdk::prelude::nip04::encrypt(
             self.keys.secret_key(),
             &pubkey,
             serialized_invite_codes,
         )?;
 
-        let event_builder =
-            nostr_sdk::EventBuilder::new(nostr_sdk::Kind::from(30000), encrypted_content)
-                .tag(nostr_sdk::Tag::public_key(pubkey))
-                .tag(nostr_sdk::Tag::custom(
-                    nostr_sdk::TagKind::d(),
-                    ["fedimint-backup"],
-                ));
+        // Signed once, so every retry resends the same event rather than a
+        // fresh one with a new id and timestamp.
+        let event = nostr_sdk::prelude::EventBuilder::new(
+            nostr_sdk::prelude::Kind::from(30000),
+            encrypted_content,
+        )
+        .tag(nostr_sdk::prelude::Tag::public_key(pubkey))
+        .tag(nostr_sdk::prelude::Tag::identifier("fedimint-backup"))
+        .finalize(&self.keys)?;
 
         retry(
             "broadcast fedimint backoff",
             fedimint_core::util::backoff_util::background_backoff(),
             || async {
-                match self
-                    .nostr_client
-                    .send_event_builder(event_builder.clone())
-                    .await
-                {
+                match self.nostr_client.send_event(&event).await {
                     Ok(output) => {
-                        // `send_event_builder` returns `Ok` when the *call*
+                        // `send_event` returns `Ok` when the *call*
                         // completed, including when every relay rejected the
                         // event. Treating that as success short-circuits the
                         // retry wrapped around this closure, so a transient
@@ -1305,18 +1499,19 @@ impl NostrClient {
     pub async fn get_follows_for_pubkey(&self, npub: String) -> anyhow::Result<Vec<String>> {
         self.nostr_client.connect().await;
 
-        let pubkey = nostr_sdk::PublicKey::parse(&npub)?;
-        let filter = nostr_sdk::Filter::new()
+        let pubkey = nostr_sdk::prelude::PublicKey::parse(&npub)?;
+        let filter = nostr_sdk::prelude::Filter::new()
             .author(pubkey)
-            .kind(nostr_sdk::Kind::ContactList)
+            .kind(nostr_sdk::prelude::Kind::ContactList)
             .limit(1);
 
         let events = self
             .nostr_client
-            .fetch_events(filter, Duration::from_secs(10))
+            .fetch_events(filter)
+            .timeout(Duration::from_secs(10))
             .await?;
 
-        let events_vec = events.to_vec();
+        let events_vec: Vec<_> = events.into_iter().collect();
         if events_vec.is_empty() {
             return Ok(Vec::new());
         }
@@ -1328,14 +1523,11 @@ impl NostrClient {
             .ok_or_else(|| anyhow!("No contact list found"))?;
 
         // Extract p tags (followed pubkeys)
-        let mut follows = Vec::new();
-        for tag in contact_list.tags.iter() {
-            if let Some(nostr_sdk::TagStandard::PublicKey { public_key, .. }) =
-                tag.as_standardized()
-            {
-                follows.push(public_key.to_bech32().expect("Could not encode to bech32"));
-            }
-        }
+        let follows: Vec<String> = contact_list
+            .tags
+            .public_keys()
+            .map(|public_key| public_key.to_bech32().expect("Could not encode to bech32"))
+            .collect();
 
         info_to_flutter(format!("Found {} follows for {}", follows.len(), npub)).await;
         Ok(follows)
@@ -1353,9 +1545,9 @@ impl NostrClient {
         self.nostr_client.connect().await;
 
         // Convert npubs to public keys
-        let pubkeys: Vec<nostr_sdk::PublicKey> = npubs
+        let pubkeys: Vec<nostr_sdk::prelude::PublicKey> = npubs
             .iter()
-            .filter_map(|npub| nostr_sdk::PublicKey::parse(npub).ok())
+            .filter_map(|npub| nostr_sdk::prelude::PublicKey::parse(npub).ok())
             .collect();
 
         if pubkeys.is_empty() {
@@ -1364,20 +1556,22 @@ impl NostrClient {
 
         // Chunk requests to avoid timeouts with large batches
         const CHUNK_SIZE: usize = 100;
-        let mut all_profiles: BTreeMap<nostr_sdk::PublicKey, nostr_sdk::Event> = BTreeMap::new();
+        let mut all_profiles: BTreeMap<nostr_sdk::prelude::PublicKey, nostr_sdk::prelude::Event> =
+            BTreeMap::new();
 
         for chunk in pubkeys.chunks(CHUNK_SIZE) {
-            let filter = nostr_sdk::Filter::new()
+            let filter = nostr_sdk::prelude::Filter::new()
                 .authors(chunk.to_vec())
-                .kind(nostr_sdk::Kind::Metadata);
+                .kind(nostr_sdk::prelude::Kind::Metadata);
 
             let events = self
                 .nostr_client
-                .fetch_events(filter, Duration::from_secs(15))
+                .fetch_events(filter)
+                .timeout(Duration::from_secs(15))
                 .await?;
 
             // Group by author and take the most recent profile for each
-            for event in events.to_vec() {
+            for event in events {
                 all_profiles
                     .entry(event.pubkey)
                     .and_modify(|existing| {
@@ -1448,7 +1642,7 @@ impl NostrClient {
             .ok_or_else(|| anyhow!("Name not found in NIP-05 response"))?;
 
         // Convert hex public key to npub
-        let pubkey = nostr_sdk::PublicKey::from_hex(pubkey_hex)?;
+        let pubkey = nostr_sdk::prelude::PublicKey::from_hex(pubkey_hex)?;
         Ok(pubkey.to_bech32().expect("Could not encode to bech32"))
     }
 
@@ -1864,10 +2058,10 @@ pub struct PublicFederation {
     pub network: String,
 }
 
-impl TryFrom<nostr_sdk::Event> for PublicFederation {
+impl TryFrom<nostr_sdk::prelude::Event> for PublicFederation {
     type Error = anyhow::Error;
 
-    fn try_from(event: nostr_sdk::Event) -> Result<Self, Self::Error> {
+    fn try_from(event: nostr_sdk::prelude::Event) -> Result<Self, Self::Error> {
         let tags = event.tags;
 
         // Required fields. A well-formed announcement must identify the
@@ -1897,11 +2091,10 @@ impl TryFrom<nostr_sdk::Event> for PublicFederation {
 }
 
 impl PublicFederation {
-    fn parse_network(tags: &nostr_sdk::Tags) -> anyhow::Result<Network> {
+    fn parse_network(tags: &nostr_sdk::prelude::Tags) -> anyhow::Result<Network> {
         let n_tag = tags
-            .find(nostr_sdk::TagKind::SingleLetter(
-                nostr_sdk::SingleLetterTag::lowercase(nostr_sdk::Alphabet::N),
-            ))
+            .iter()
+            .find(|tag| tag.kind() == "n")
             .ok_or(anyhow::anyhow!("n_tag not present"))?;
         let network = n_tag
             .content()
@@ -1968,9 +2161,9 @@ impl PublicFederation {
         None
     }
 
-    fn parse_federation_id(tags: &nostr_sdk::Tags) -> anyhow::Result<FederationId> {
+    fn parse_federation_id(tags: &nostr_sdk::prelude::Tags) -> anyhow::Result<FederationId> {
         let d_tag = tags.identifier().ok_or(anyhow!("d_tag is not present"))?;
-        let federation_id = FederationId::from_str(d_tag)?;
+        let federation_id = FederationId::from_str(&d_tag)?;
         Ok(federation_id)
     }
 
@@ -1981,13 +2174,12 @@ impl PublicFederation {
     /// invite for a different federation would let an announcement borrow a
     /// trusted federation's id and name while sending the user somewhere else.
     fn parse_invite_codes(
-        tags: &nostr_sdk::Tags,
+        tags: &nostr_sdk::prelude::Tags,
         federation_id: &FederationId,
     ) -> anyhow::Result<Vec<String>> {
         let u_tag = tags
-            .find(nostr_sdk::TagKind::SingleLetter(
-                nostr_sdk::SingleLetterTag::lowercase(nostr_sdk::Alphabet::U),
-            ))
+            .iter()
+            .find(|tag| tag.kind() == "u")
             .ok_or(anyhow!("u_tag does not exist"))?;
         let invite = u_tag.content().ok_or(anyhow!("No content for u_tag"))?;
         let invite_code = InviteCode::from_str(invite)?;
@@ -2001,9 +2193,10 @@ impl PublicFederation {
         Ok(vec![invite.to_string()])
     }
 
-    fn parse_modules(tags: &nostr_sdk::Tags) -> anyhow::Result<Vec<String>> {
+    fn parse_modules(tags: &nostr_sdk::prelude::Tags) -> anyhow::Result<Vec<String>> {
         let modules = tags
-            .find(nostr_sdk::TagKind::custom("modules".to_string()))
+            .iter()
+            .find(|tag| tag.kind() == "modules")
             .ok_or(anyhow!("No modules tag"))?
             .content()
             .ok_or(anyhow!("modules should have content"))?
@@ -2026,11 +2219,11 @@ pub struct NostrProfile {
     pub about: Option<String>,
 }
 
-impl TryFrom<nostr_sdk::Event> for NostrProfile {
+impl TryFrom<nostr_sdk::prelude::Event> for NostrProfile {
     type Error = anyhow::Error;
 
-    fn try_from(event: nostr_sdk::Event) -> Result<Self, Self::Error> {
-        if event.kind != nostr_sdk::Kind::Metadata {
+    fn try_from(event: nostr_sdk::prelude::Event) -> Result<Self, Self::Error> {
+        if event.kind != nostr_sdk::prelude::Kind::Metadata {
             bail!("Event is not a metadata event");
         }
 
