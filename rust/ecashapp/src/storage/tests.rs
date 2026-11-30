@@ -13,30 +13,40 @@ impl ScratchDir {
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .expect("system clock is after the Unix epoch")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&path).unwrap();
+        std::fs::create_dir_all(&path).expect("temp dir is writable");
         Self(path)
     }
 }
 
 impl Drop for ScratchDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // Reported, not panicked on: a panic in `drop` while a failing test is
+        // already unwinding aborts the run and hides the real failure. A
+        // leftover directory under the temp dir is harmless to other tests,
+        // since every scratch path is unique per process and timestamp.
+        if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            eprintln!(
+                "could not remove scratch directory {}: {e}",
+                self.0.display()
+            );
+        }
     }
 }
 
 fn mode(path: &Path) -> u32 {
     std::fs::symlink_metadata(path)
-        .unwrap()
+        .expect("test path exists")
         .permissions()
         .mode()
         & 0o7777
 }
 
 fn set_mode(path: &Path, mode: u32) {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .expect("test owns the path it chmods");
 }
 
 #[test]
