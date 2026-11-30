@@ -189,6 +189,46 @@ async fn record_nwc_spend(db: &Database, amount_msats: u64) {
 /// listener run.
 const NWC_RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How far a wallet-connect request's `created_at` may be from now and still be
+/// acted on. Paired apps give up on a request after about a minute, so anything
+/// older has already been abandoned; paying it later — when the listener
+/// restarts after the budget reset or funds arrived, or when a relay replays it
+/// — would move money nobody is waiting for.
+const NWC_REQUEST_MAX_AGE: Duration = Duration::from_secs(120);
+
+/// Why a wallet-connect request was dropped without being acted on.
+#[derive(Debug, PartialEq, Eq)]
+enum StaleNwcRequest {
+    /// The client attached a NIP-40 `expiration` that has passed.
+    Expired,
+    /// Signed more than [`NWC_REQUEST_MAX_AGE`] ago.
+    TooOld,
+    /// Signed more than [`NWC_REQUEST_MAX_AGE`] in the future. Without this
+    /// bound, a request stamped by a client whose clock runs ahead would pass
+    /// the age check on every restart until that time arrived, which is the
+    /// replay window this check exists to close.
+    FromTheFuture,
+}
+
+/// Decide whether a request is recent enough to act on. Checked per event,
+/// not just through the subscription's `since`: a relay is free to ignore the
+/// filter, and a long-running subscription's `since` only grows staler.
+fn check_request_freshness(
+    event: &nostr_sdk::prelude::Event,
+    now: nostr_sdk::prelude::Timestamp,
+) -> Result<(), StaleNwcRequest> {
+    if event.is_expired_at(now) {
+        return Err(StaleNwcRequest::Expired);
+    }
+    if event.created_at < now - NWC_REQUEST_MAX_AGE {
+        return Err(StaleNwcRequest::TooOld);
+    }
+    if event.created_at > now + NWC_REQUEST_MAX_AGE {
+        return Err(StaleNwcRequest::FromTheFuture);
+    }
+    Ok(())
+}
+
 /// Enforce the single-payment ceiling on an incoming wallet-connect payment.
 ///
 /// Takes the limit rather than reading it so the rule stays a pure function of
@@ -735,10 +775,14 @@ impl NostrClient {
         // addressed *to* this wallet service. Without the author bound we would
         // receive (and try to decrypt) every NWC request on the relay, and
         // without the p-tag bound we would receive other wallets' traffic.
+        //
+        // `since` asks the relay not to send requests the freshness check below
+        // would drop anyway; that check is what enforces it.
         let filter = nostr_sdk::prelude::Filter::new()
             .kind(nostr_sdk::prelude::Kind::WalletConnectRequest)
             .author(authorized_client)
-            .pubkey(keys.public_key());
+            .pubkey(keys.public_key())
+            .since(nostr_sdk::prelude::Timestamp::now() - NWC_REQUEST_MAX_AGE);
         // Taken before subscribing: the stream only carries notifications from
         // the moment it is created, so a request delivered right after the
         // subscription is confirmed must not land before we are listening.
@@ -771,6 +815,19 @@ impl NostrClient {
                 if sender_pubkey != authorized_client {
                     info_to_flutter("Dropping NWC request from an unauthorized sender".to_string())
                         .await;
+                    continue;
+                }
+                // Dropped without a reply: the client stopped waiting long ago,
+                // and answering every replayed event would let a relay make us
+                // publish on demand.
+                if let Err(reason) =
+                    check_request_freshness(&event, nostr_sdk::prelude::Timestamp::now())
+                {
+                    info_to_flutter(format!(
+                        "Dropping stale NWC request {}: {reason:?}",
+                        event.id
+                    ))
+                    .await;
                     continue;
                 }
                 let Ok(decrypted) =
@@ -890,19 +947,9 @@ impl NostrClient {
         sender_pubkey: &nostr_sdk::prelude::PublicKey,
         request_event_id: nostr_sdk::prelude::EventId,
     ) -> anyhow::Result<()> {
-        let content = serde_json::to_string(response)?;
-        let encrypted_content =
-            nostr_sdk::prelude::nip04::encrypt(keys.secret_key(), sender_pubkey, content.clone())?;
-
         // Signed once, so every retry resends the same event rather than a
         // fresh one with a new id and timestamp.
-        let event = nostr_sdk::prelude::EventBuilder::new(
-            nostr_sdk::prelude::Kind::WalletConnectResponse,
-            encrypted_content,
-        )
-        .tag(nostr_sdk::prelude::Tag::public_key(keys.public_key()))
-        .tag(nostr_sdk::prelude::Tag::event(request_event_id))
-        .finalize(keys)?;
+        let event = Self::response_event(response, keys, sender_pubkey, request_event_id)?;
 
         retry(
             "broadcast wallet response",
@@ -929,6 +976,29 @@ impl NostrClient {
         )
         .await?;
         Ok(())
+    }
+
+    /// Builds the signed NIP-47 reply to `request_event_id`.
+    ///
+    /// The `p` tag names the paired client (`sender_pubkey`), not this wallet:
+    /// clients find their replies by filtering on it, so tagging our own key
+    /// left them timing out on requests the wallet had already carried out.
+    fn response_event(
+        response: &(impl Serialize + Sync),
+        keys: &nostr_sdk::prelude::Keys,
+        sender_pubkey: &nostr_sdk::prelude::PublicKey,
+        request_event_id: nostr_sdk::prelude::EventId,
+    ) -> anyhow::Result<nostr_sdk::prelude::Event> {
+        let content = serde_json::to_string(response)?;
+        let encrypted_content =
+            nostr_sdk::prelude::nip04::encrypt(keys.secret_key(), sender_pubkey, content)?;
+        Ok(nostr_sdk::prelude::EventBuilder::new(
+            nostr_sdk::prelude::Kind::WalletConnectResponse,
+            encrypted_content,
+        )
+        .tag(nostr_sdk::prelude::Tag::public_key(*sender_pubkey))
+        .tag(nostr_sdk::prelude::Tag::event(request_event_id))
+        .finalize(keys)?)
     }
 
     /// Works out the reply to an authorized request. Errors are returned
