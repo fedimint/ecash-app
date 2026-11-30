@@ -35,7 +35,7 @@ pub trait ParseContext: Sync + Send {
         text: &str,
         network: bitcoin::Network,
     ) -> Result<PaymentInstructions, ParseError> {
-        PaymentInstructions::parse(text, network, &HTTPHrnResolver, false).await
+        PaymentInstructions::parse(text, network, &HTTPHrnResolver::new(), false).await
     }
 
     async fn log_error(&self, _msg: String) {}

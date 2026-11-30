@@ -17,7 +17,7 @@ bitcoin = { version = "0.32.5", features = ["serde"] }
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
 sha2 = "0.10"
-bitcoin-payment-instructions = { version = "0.4.0", features = [ "http" ]}
+bitcoin-payment-instructions = { version = "0.8.0", features = [ "http" ]}
 # v0.13.1 is tagged upstream but not published to crates.io (which stops at
 # 0.13.0), so pull it from git. Switch back to plain "0.13.1" version strings
 # once it is published.
@@ -49,7 +49,11 @@ futures-timer = "3.0.3"
 futures-util = "0.3.30"
 lightning-invoice = { version = "0.34.0", features = ["std"] } # Needs to match fedimint's lightning-invoice
 lnurl-rs = { version = "0.9.0", default-features = false }
-nostr-sdk = { version = "0.42.0", features = [ "nip04" ]}
+nostr-sdk = "0.45.7"
+# NIP-04 encrypts NWC traffic and the invite code backup. It is a feature of
+# `nostr` itself, which nostr-sdk no longer forwards, so enable it here. Renamed
+# because `nostr` would be ambiguous with this crate's own `nostr` module.
+nostr-protocol = { package = "nostr", version = "0.45.8", default-features = false, features = ["nip04"] }
 regex = "1.11.1"
 reqwest = { version = "0.12.18", features = [
   "rustls-tls",
