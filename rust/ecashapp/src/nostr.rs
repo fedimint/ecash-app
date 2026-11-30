@@ -7,7 +7,9 @@ use std::{
 };
 
 use crate::{
-    anyhow, await_send, balance,
+    anyhow,
+    app_error::EcashAppError,
+    await_send, balance,
     db::{
         Contact, ContactCursor, ContactKey, ContactKeyPrefix, ContactSyncConfig,
         ContactSyncConfigKey, NostrRelaysKey, NostrRelaysKeyPrefix, NostrWalletConnectKeyPrefix,
@@ -140,7 +142,7 @@ async fn check_nwc_budget(
     db: &Database,
     amount_msats: u64,
     budget_msats: u64,
-) -> anyhow::Result<()> {
+) -> Result<(), NwcError> {
     let stored = db
         .begin_transaction_nc()
         .await
@@ -150,10 +152,13 @@ async fn check_nwc_budget(
 
     let would_total = spent.saturating_add(amount_msats);
     if would_total > budget_msats {
-        bail!(
-            "NWC pay_invoice: {amount_msats} msat would put this wallet at {would_total} msat \
-             against a {budget_msats} msat daily budget ({spent} msat already spent)"
-        );
+        return Err(NwcError::new(
+            NwcErrorCode::QuotaExceeded,
+            format!(
+                "NWC pay_invoice: {amount_msats} msat would put this wallet at {would_total} msat \
+                 against a {budget_msats} msat daily budget ({spent} msat already spent)"
+            ),
+        ));
     }
     Ok(())
 }
@@ -188,19 +193,23 @@ const NWC_RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// Takes the limit rather than reading it so the rule stays a pure function of
 /// its inputs, and so the caller decides when the value is read.
-fn check_nwc_payment_limit(bolt11: &Bolt11Invoice, max_msats: u64) -> anyhow::Result<()> {
+fn check_nwc_payment_limit(bolt11: &Bolt11Invoice, max_msats: u64) -> Result<(), NwcError> {
     match bolt11.amount_milli_satoshis() {
-        Some(msats) if msats > max_msats => bail!(
-            "NWC pay_invoice: invoice is for {msats} msat, over the \
-             {max_msats} msat limit for wallet-connect payments"
-        ),
+        Some(msats) if msats > max_msats => Err(NwcError::new(
+            NwcErrorCode::QuotaExceeded,
+            format!(
+                "NWC pay_invoice: invoice is for {msats} msat, over the \
+                 {max_msats} msat limit for wallet-connect payments"
+            ),
+        )),
         Some(_) => Ok(()),
         // An amountless invoice carries no ceiling of its own — the gateway
         // would settle it for whatever the payee asks — so accepting one would
         // defeat the limit entirely.
-        None => bail!(
-            "NWC pay_invoice: invoice has no amount, which is not supported over wallet connect"
-        ),
+        None => Err(NwcError::new(
+            NwcErrorCode::Other,
+            "NWC pay_invoice: invoice has no amount, which is not supported over wallet connect",
+        )),
     }
 }
 
@@ -227,6 +236,100 @@ impl WalletConnectRequest {
             WalletConnectRequest::GetInfo {} => "get_info",
         }
     }
+}
+
+/// The NIP-47 error codes this wallet reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum NwcErrorCode {
+    /// The method is not one this wallet supports.
+    NotImplemented,
+    /// The federation balance cannot cover the payment.
+    InsufficientBalance,
+    /// The payment is over the per-payment limit or the daily budget.
+    QuotaExceeded,
+    /// The payment was attempted and did not go through.
+    PaymentFailed,
+    /// Something went wrong on the wallet's side.
+    Internal,
+    /// The request itself is unusable, e.g. an unparseable invoice.
+    Other,
+}
+
+/// A request that failed, reported to the paired app so it can show why
+/// instead of waiting for a reply that never comes.
+#[derive(Debug, Serialize)]
+pub struct NwcError {
+    pub code: NwcErrorCode,
+    pub message: String,
+}
+
+impl NwcError {
+    fn new(code: NwcErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// Classifies a failed payment. Bad input is the client's to fix, so it
+    /// is told apart from a payment that simply did not go through.
+    fn from_payment_error(err: &EcashAppError) -> Self {
+        let code = match err {
+            EcashAppError::InsufficientBalance { .. } => NwcErrorCode::InsufficientBalance,
+            EcashAppError::InvalidInvoice(_) | EcashAppError::ExpiredInvoice => NwcErrorCode::Other,
+            EcashAppError::NoRouteFound
+            | EcashAppError::GatewayOffline
+            | EcashAppError::NoGatewaysAvailable
+            | EcashAppError::FederationOffline
+            | EcashAppError::PaymentRefunded(_)
+            | EcashAppError::Timeout
+            | EcashAppError::Other(_) => NwcErrorCode::PaymentFailed,
+            // Not produced by a Lightning payment.
+            EcashAppError::InvalidEcash(_)
+            | EcashAppError::EcashAlreadySpent
+            | EcashAppError::InvalidBitcoinAddress(_)
+            | EcashAppError::InvalidLightningAddress(_)
+            | EcashAppError::LnurlAmountMismatch { .. } => NwcErrorCode::Internal,
+        };
+        Self::new(code, err.to_string())
+    }
+}
+
+impl std::fmt::Display for NwcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}: {}", self.code, self.message)
+    }
+}
+
+/// The NIP-47 error reply: `result_type` names the method that failed and
+/// `result` is `null`.
+#[derive(Debug, Serialize)]
+struct WalletConnectErrorResponse<'a> {
+    result_type: &'a str,
+    error: &'a NwcError,
+    /// Serializes as `null`, which NIP-47 requires alongside an error.
+    result: (),
+}
+
+/// The error to answer a request with when it does not parse.
+///
+/// Anything that names a method gets an answer: `NOT_IMPLEMENTED` for a
+/// method this wallet lacks, `OTHER` for a supported one with bad params.
+/// Content that does not even say which method it is gets none, since the
+/// reply would have no `result_type`.
+fn unparseable_request_error(decrypted: &str) -> Option<(String, NwcError)> {
+    let value: serde_json::Value = serde_json::from_str(decrypted).ok()?;
+    let method = value.get("method")?.as_str()?.to_string();
+    let error = if NWC_SUPPORTED_METHODS.contains(&method.as_str()) {
+        NwcError::new(NwcErrorCode::Other, format!("Invalid params for {method}"))
+    } else {
+        NwcError::new(
+            NwcErrorCode::NotImplemented,
+            format!("{method} is not supported by this wallet"),
+        )
+    };
+    Some((method, error))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -678,24 +781,55 @@ impl NostrClient {
 
                 let Ok(request) = serde_json::from_str::<WalletConnectRequest>(&decrypted) else {
                     info_to_flutter("Error deserializing WalletConnectRequest").await;
+                    if let Some((method, error)) = unparseable_request_error(&decrypted) {
+                        Self::broadcast_error(
+                            &method,
+                            &error,
+                            &nostr_client,
+                            &keys,
+                            &sender_pubkey,
+                            event.id,
+                        )
+                        .await;
+                    }
                     continue;
                 };
 
                 // Method name only. The `PayInvoice` payload is a full bolt11
                 // invoice (amount, payment hash, description), which does not
                 // belong in a persistent log.
-                info_to_flutter(format!("WalletConnectRequest: {}", request.method_name())).await;
-                if let Err(err) = Self::handle_request(
-                    federation_id,
-                    &nostr_client,
-                    &keys,
-                    request,
-                    sender_pubkey,
-                    event.id,
-                )
-                .await
-                {
-                    info_to_flutter(format!("Error handling WalletConnectRequest: {err:?}")).await;
+                let method = request.method_name();
+                info_to_flutter(format!("WalletConnectRequest: {method}")).await;
+                match Self::handle_request(federation_id, request).await {
+                    Ok(response) => {
+                        if let Err(err) = Self::broadcast_response(
+                            &response,
+                            &nostr_client,
+                            &keys,
+                            &sender_pubkey,
+                            event.id,
+                        )
+                        .await
+                        {
+                            info_to_flutter(format!(
+                                "Error broadcasting WalletConnectResponse: {err:?}"
+                            ))
+                            .await;
+                        }
+                    }
+                    Err(error) => {
+                        info_to_flutter(format!("Error handling WalletConnectRequest: {error}"))
+                            .await;
+                        Self::broadcast_error(
+                            method,
+                            &error,
+                            &nostr_client,
+                            &keys,
+                            &sender_pubkey,
+                            event.id,
+                        )
+                        .await;
+                    }
                 }
             } else {
                 info_to_flutter(format!(
@@ -717,14 +851,46 @@ impl NostrClient {
         info_to_flutter(format!("FederationId: {federation_id} NWC Done listening")).await;
     }
 
+    /// Answers a request with a NIP-47 error. Failing to send is only logged:
+    /// the paired app then falls back to its own timeout, as before errors
+    /// were reported at all.
+    async fn broadcast_error(
+        method: &str,
+        error: &NwcError,
+        nostr_client: &nostr_sdk::prelude::Client,
+        keys: &nostr_sdk::prelude::Keys,
+        sender_pubkey: &nostr_sdk::prelude::PublicKey,
+        request_event_id: nostr_sdk::prelude::EventId,
+    ) {
+        let response = WalletConnectErrorResponse {
+            result_type: method,
+            error,
+            result: (),
+        };
+        if let Err(err) = Self::broadcast_response(
+            &response,
+            nostr_client,
+            keys,
+            sender_pubkey,
+            request_event_id,
+        )
+        .await
+        {
+            info_to_flutter(format!(
+                "Error broadcasting WalletConnect error reply: {err:?}"
+            ))
+            .await;
+        }
+    }
+
     async fn broadcast_response(
-        response: WalletConnectResponse,
+        response: &(impl Serialize + Sync),
         nostr_client: &nostr_sdk::prelude::Client,
         keys: &nostr_sdk::prelude::Keys,
         sender_pubkey: &nostr_sdk::prelude::PublicKey,
         request_event_id: nostr_sdk::prelude::EventId,
     ) -> anyhow::Result<()> {
-        let content = serde_json::to_string(&response)?;
+        let content = serde_json::to_string(response)?;
         let encrypted_content =
             nostr_sdk::prelude::nip04::encrypt(keys.secret_key(), sender_pubkey, content.clone())?;
 
@@ -765,59 +931,48 @@ impl NostrClient {
         Ok(())
     }
 
+    /// Works out the reply to an authorized request. Errors are returned
+    /// rather than logged so the caller can report them to the paired app.
     async fn handle_request(
         federation_id: &FederationId,
-        nostr_client: &nostr_sdk::prelude::Client,
-        keys: &nostr_sdk::prelude::Keys,
         request: WalletConnectRequest,
-        sender_pubkey: nostr_sdk::prelude::PublicKey,
-        request_event_id: nostr_sdk::prelude::EventId,
-    ) -> anyhow::Result<()> {
+    ) -> Result<WalletConnectResponse, NwcError> {
         match request {
             WalletConnectRequest::GetInfo {} => {
-                let all_federations = federations().await;
-                let federation_selector = all_federations
+                let network = federations()
+                    .await
+                    .into_iter()
+                    .find(|(selector, _)| selector.federation_id == *federation_id)
+                    .and_then(|(selector, _)| selector.network)
+                    .ok_or_else(|| {
+                        NwcError::new(
+                            NwcErrorCode::Internal,
+                            "The federation for this connection is not available",
+                        )
+                    })?;
+                let methods = NWC_SUPPORTED_METHODS
                     .iter()
-                    .find(|fed| fed.0.federation_id == *federation_id);
-                if let Some((selector, _)) = federation_selector {
-                    let network = selector.network.clone().expect("Network is not set");
-                    let supported_methods = NWC_SUPPORTED_METHODS
-                        .iter()
-                        .map(|s| s.to_string())
-                        .collect::<Vec<_>>();
-                    let response = WalletConnectResponse::GetInfo {
-                        network,
-                        methods: supported_methods,
-                    };
-                    Self::broadcast_response(
-                        response,
-                        nostr_client,
-                        keys,
-                        &sender_pubkey,
-                        request_event_id,
-                    )
-                    .await?;
-                }
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>();
+                Ok(WalletConnectResponse::GetInfo { network, methods })
             }
             WalletConnectRequest::GetBalance {} => {
-                let balance = balance(federation_id).await?;
-                let response = WalletConnectResponse::GetBalance { balance };
-                Self::broadcast_response(
-                    response,
-                    nostr_client,
-                    keys,
-                    &sender_pubkey,
-                    request_event_id,
-                )
-                .await?;
+                let balance = balance(federation_id)
+                    .await
+                    .map_err(|e| NwcError::new(NwcErrorCode::Internal, format!("{e:#}")))?;
+                Ok(WalletConnectResponse::GetBalance { balance })
             }
             WalletConnectRequest::PayInvoice { invoice } => {
                 // Bound the request before doing any work for it. Parsing is
                 // local, so an oversized or unbounded invoice is rejected
                 // without the gateway round trips `payment_preview_with_gateways`
                 // would otherwise perform on the caller's behalf.
-                let bolt11 = Bolt11Invoice::from_str(&invoice)
-                    .map_err(|e| anyhow!("NWC pay_invoice: could not parse invoice: {e}"))?;
+                let bolt11 = Bolt11Invoice::from_str(&invoice).map_err(|e| {
+                    NwcError::new(
+                        NwcErrorCode::Other,
+                        format!("NWC pay_invoice: could not parse invoice: {e}"),
+                    )
+                })?;
                 let db = crate::get_db();
                 let limits = nwc_limits(&db).await;
                 check_nwc_payment_limit(&bolt11, limits.max_payment_msats)?;
@@ -831,12 +986,12 @@ impl NostrClient {
                 )
                 .await?;
 
-                let payment_preview =
-                    payment_preview_with_gateways(federation_id, invoice.clone()).await?;
-                let preview = payment_preview
-                    .gateway_previews
-                    .first()
-                    .ok_or(anyhow!("Not gateways available"))?;
+                let payment_preview = payment_preview_with_gateways(federation_id, invoice.clone())
+                    .await
+                    .map_err(|e| NwcError::from_payment_error(&EcashAppError::from(e)))?;
+                let preview = payment_preview.gateway_previews.first().ok_or_else(|| {
+                    NwcError::from_payment_error(&EcashAppError::NoGatewaysAvailable)
+                })?;
                 let gateway = &preview.gateway;
                 info_to_flutter(format!(
                     "Processing NWC PayInvoice. PaymentPreview Gateway: {} IsLNv2: {}",
@@ -853,29 +1008,20 @@ impl NostrClient {
                     preview.gateway_fee,
                     None,
                 )
-                .await?;
-                let final_state = await_send(federation_id, operation_id).await;
-                match final_state {
+                .await
+                .map_err(|e| NwcError::from_payment_error(&e))?;
+                match await_send(federation_id, operation_id).await {
                     LightningSendOutcome::Success(preimage) => {
                         record_nwc_spend(&db, preview.amount_with_fees).await;
-                        let response = WalletConnectResponse::PayInvoice { preimage };
-                        Self::broadcast_response(
-                            response,
-                            nostr_client,
-                            keys,
-                            &sender_pubkey,
-                            request_event_id,
-                        )
-                        .await?;
+                        Ok(WalletConnectResponse::PayInvoice { preimage })
                     }
                     LightningSendOutcome::Failure(err) => {
                         info_to_flutter(format!("NWC Payment Failure: {err}")).await;
+                        Err(NwcError::from_payment_error(&err))
                     }
                 }
             }
         }
-
-        Ok(())
     }
 
     pub async fn get_public_federations(&mut self, force_update: bool) -> Vec<PublicFederation> {

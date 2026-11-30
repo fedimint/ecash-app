@@ -1,7 +1,9 @@
 use super::{
-    check_nwc_payment_limit, window_state, NostrClient, NostrProfile, NostrWalletConnectV2Config,
-    NwcSpendWindow, PublicFederation, Timestamp, WalletConnectRequest, WalletConnectResponse,
-    NWC_BUDGET_WINDOW, NWC_DEFAULT_MAX_PAYMENT_MSATS, NWC_SUPPORTED_METHODS,
+    check_nwc_budget, check_nwc_payment_limit, record_nwc_spend, unparseable_request_error,
+    window_state, NostrClient, NostrProfile, NostrWalletConnectV2Config, NwcError, NwcErrorCode,
+    NwcSpendWindow, PublicFederation, Timestamp, WalletConnectErrorResponse, WalletConnectRequest,
+    WalletConnectResponse, NWC_BUDGET_WINDOW, NWC_DEFAULT_DAILY_BUDGET_MSATS,
+    NWC_DEFAULT_MAX_PAYMENT_MSATS, NWC_SUPPORTED_METHODS,
 };
 use bitcoin::Network;
 use fedimint_bip39::Mnemonic;
@@ -261,8 +263,8 @@ fn test_parses_nip47_parameterless_requests_from_the_wire() {
 fn test_parameterless_requests_require_an_explicit_params_object() {
     // NIP-47 shows `"params": {}` even for the methods that take none, and
     // serde's adjacent tagging enforces that literally: a client that omits
-    // the field entirely is rejected, and the listener's response to a
-    // rejected request is silence. Pinned as an interop hazard rather than as
+    // the field entirely is rejected, and the listener answers it with an
+    // `OTHER` error rather than running it. Pinned as an interop hazard rather than as
     // desired behaviour — it is a property of the derive, not of any code
     // here, so it can move under a serde bump without our source changing.
     let err = serde_json::from_str::<WalletConnectRequest>(r#"{"method":"get_balance"}"#)
@@ -274,7 +276,7 @@ fn test_parameterless_requests_require_an_explicit_params_object() {
 fn test_rejects_a_method_we_do_not_implement() {
     // `get_info` advertises exactly [`NWC_SUPPORTED_METHODS`]. Anything else
     // has to fail parsing rather than land on a neighbouring variant: the
-    // listener's fallthrough is "ignore", and silently ignoring a
+    // listener answers it with `NOT_IMPLEMENTED`, and refusing a
     // `make_invoice` is a far better failure than mistaking it for a spend.
     for method in ["make_invoice", "pay_keysend", "multi_pay_invoice", ""] {
         let raw = format!(r#"{{"method":"{method}","params":{{}}}}"#);
@@ -952,4 +954,131 @@ fn nostr_identity_is_stable_for_a_seed() {
         keys.public_key().to_hex(),
         "0698993f8f95ff44c69ac6aa5116c75d95db2c6053a759c3736544a75cf4519a"
     );
+}
+
+#[test]
+fn test_error_reply_wire_format_is_exactly_nip47() {
+    // Exact string, for the same reason as the success replies above: this
+    // is the contract with clients we never build against.
+    let error = NwcError {
+        code: NwcErrorCode::QuotaExceeded,
+        message: "over the limit".to_string(),
+    };
+    let reply = WalletConnectErrorResponse {
+        result_type: "pay_invoice",
+        error: &error,
+        result: (),
+    };
+    assert_eq!(
+        serde_json::to_string(&reply).expect("serializes"),
+        r#"{"result_type":"pay_invoice","error":{"code":"QUOTA_EXCEEDED","message":"over the limit"},"result":null}"#
+    );
+}
+
+#[test]
+fn test_error_codes_use_the_nip47_names() {
+    for (code, wire) in [
+        (NwcErrorCode::NotImplemented, "NOT_IMPLEMENTED"),
+        (NwcErrorCode::InsufficientBalance, "INSUFFICIENT_BALANCE"),
+        (NwcErrorCode::QuotaExceeded, "QUOTA_EXCEEDED"),
+        (NwcErrorCode::PaymentFailed, "PAYMENT_FAILED"),
+        (NwcErrorCode::Internal, "INTERNAL"),
+        (NwcErrorCode::Other, "OTHER"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(code).expect("serializes"),
+            serde_json::json!(wire)
+        );
+    }
+}
+
+#[test]
+fn test_limit_refusals_report_their_codes() {
+    let over = signed_invoice(Some(NWC_DEFAULT_MAX_PAYMENT_MSATS + 1));
+    let err = check_nwc_payment_limit(&over, NWC_DEFAULT_MAX_PAYMENT_MSATS).unwrap_err();
+    assert_eq!(err.code, NwcErrorCode::QuotaExceeded);
+
+    let amountless = signed_invoice(None);
+    let err = check_nwc_payment_limit(&amountless, NWC_DEFAULT_MAX_PAYMENT_MSATS).unwrap_err();
+    assert_eq!(err.code, NwcErrorCode::Other);
+}
+
+#[tokio::test]
+async fn test_daily_budget_refusal_reports_quota_exceeded() {
+    use fedimint_core::db::{mem_impl::MemDatabase, Database};
+    use fedimint_core::module::registry::ModuleDecoderRegistry;
+
+    let db = Database::new(MemDatabase::new(), ModuleDecoderRegistry::default());
+    // A payment that fits is let through; once spending is recorded, the
+    // next one that would cross the budget is refused as a quota.
+    assert!(check_nwc_budget(&db, 1_000, NWC_DEFAULT_DAILY_BUDGET_MSATS)
+        .await
+        .is_ok());
+    record_nwc_spend(&db, NWC_DEFAULT_DAILY_BUDGET_MSATS - 1_000).await;
+    let err = check_nwc_budget(&db, 1_001, NWC_DEFAULT_DAILY_BUDGET_MSATS)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, NwcErrorCode::QuotaExceeded);
+    assert!(err.message.contains("daily budget"), "got: {err}");
+}
+
+#[test]
+fn test_payment_failures_are_told_apart_from_bad_input() {
+    use crate::app_error::EcashAppError;
+
+    for (err, code) in [
+        (
+            EcashAppError::InsufficientBalance {
+                needed_msats: 2,
+                have_msats: 1,
+            },
+            NwcErrorCode::InsufficientBalance,
+        ),
+        (EcashAppError::NoRouteFound, NwcErrorCode::PaymentFailed),
+        (
+            EcashAppError::NoGatewaysAvailable,
+            NwcErrorCode::PaymentFailed,
+        ),
+        (
+            EcashAppError::PaymentRefunded("gateway refused".to_string()),
+            NwcErrorCode::PaymentFailed,
+        ),
+        (
+            EcashAppError::Other("anything".to_string()),
+            NwcErrorCode::PaymentFailed,
+        ),
+        (
+            EcashAppError::InvalidInvoice("bad".to_string()),
+            NwcErrorCode::Other,
+        ),
+        (EcashAppError::ExpiredInvoice, NwcErrorCode::Other),
+    ] {
+        let message = err.to_string();
+        let nwc = NwcError::from_payment_error(&err);
+        assert_eq!(nwc.code, code, "for {err:?}");
+        assert_eq!(nwc.message, message);
+    }
+}
+
+#[test]
+fn test_unparseable_requests_that_name_a_method_get_an_answer() {
+    let (method, err) = unparseable_request_error(r#"{"method":"make_invoice","params":{}}"#)
+        .expect("an unsupported method is answered");
+    assert_eq!(method, "make_invoice");
+    assert_eq!(err.code, NwcErrorCode::NotImplemented);
+
+    // A supported method with unusable params is the client's mistake, not a
+    // missing feature.
+    let (method, err) = unparseable_request_error(r#"{"method":"get_balance"}"#)
+        .expect("a malformed supported request is answered");
+    assert_eq!(method, "get_balance");
+    assert_eq!(err.code, NwcErrorCode::Other);
+    let (_, err) = unparseable_request_error(r#"{"method":"pay_invoice","params":{}}"#)
+        .expect("missing invoice is answered");
+    assert_eq!(err.code, NwcErrorCode::Other);
+
+    // Without a method there is no result_type to reply under.
+    for raw in ["not json", r#"{"params":{}}"#, r#"{"method":42}"#, "[]"] {
+        assert!(unparseable_request_error(raw).is_none(), "answered {raw:?}");
+    }
 }
