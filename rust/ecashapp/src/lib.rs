@@ -473,13 +473,25 @@ pub async fn await_send(
     multimint.await_send(federation_id, operation_id).await
 }
 
+/// Waits for a Lightning receive to finish and returns the amount credited.
+///
+/// Anything short of `Claimed` is an error, never a success. Expired,
+/// Failure, Uneconomical, or an LNv1 stream that closes without a claim all
+/// mean no money arrived. `FinalReceiveOperationState` would reach Dart as an
+/// opaque handle with no readable variants (as `ReissueExternalNotesState` did
+/// in [`await_ecash_reissue`]), so returning it let callers ignore it and show
+/// "You received ..." for receives that credited nothing.
 #[frb]
 pub async fn await_receive(
     federation_id: &FederationId,
     operation_id: OperationId,
-) -> anyhow::Result<(FinalReceiveOperationState, u64)> {
+) -> anyhow::Result<u64> {
     let multimint = get_multimint();
-    multimint.await_receive(federation_id, operation_id).await
+    let (state, amount_msats) = multimint.await_receive(federation_id, operation_id).await?;
+    match state {
+        FinalReceiveOperationState::Claimed => Ok(amount_msats),
+        other => bail!("Lightning receive did not complete: {other:?}"),
+    }
 }
 
 #[frb]
