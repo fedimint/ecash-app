@@ -185,8 +185,8 @@ async fn record_nwc_spend(db: &Database, amount_msats: u64) {
     dbtx.commit_tx().await;
 }
 
-/// Domain suffixes that only resolve on a local network, for which plain
-/// `ws://` is allowed (see [`check_relay_url`]).
+/// Domain suffixes that only resolve on a local network (see
+/// [`is_local_or_onion`]).
 const LOCAL_RELAY_DOMAIN_SUFFIXES: &[&str] = &[".local", ".lan", ".home.arpa", ".internal"];
 
 /// Refuse a relay URL that would carry Nostr traffic in plaintext over the
@@ -206,17 +206,31 @@ const LOCAL_RELAY_DOMAIN_SUFFIXES: &[&str] = &[".local", ".lan", ".home.arpa", "
 pub(crate) fn check_relay_url(relay: &str) -> anyhow::Result<()> {
     let url = nostr_sdk::prelude::RelayUrl::parse(relay)
         .map_err(|e| anyhow::anyhow!("Invalid relay URL: {e}"))?;
-    if url.scheme().is_secure() || url.is_local_addr() || url.is_onion() {
-        return Ok(());
-    }
-    if url.domain().is_some_and(|domain| {
-        LOCAL_RELAY_DOMAIN_SUFFIXES
-            .iter()
-            .any(|suffix| domain.ends_with(suffix))
-    }) {
+    if url.scheme().is_secure() || is_local_or_onion(&url) {
         return Ok(());
     }
     bail!("Relay must use wss://; plain ws:// is only allowed for local or .onion relays")
+}
+
+/// Whether a URL's host is somewhere plaintext never crosses the public
+/// internet unencrypted: loopback, private, link-local and CGNAT/Tailscale
+/// addresses, local-only domain suffixes, or `.onion`.
+fn is_local_or_onion(url: &nostr_sdk::prelude::RelayUrl) -> bool {
+    url.is_local_addr()
+        || url.is_onion()
+        || url.domain().is_some_and(|domain| {
+            LOCAL_RELAY_DOMAIN_SUFFIXES
+                .iter()
+                .any(|suffix| domain.ends_with(suffix))
+        })
+}
+
+/// [`is_local_or_onion`] for a bare host (as `Url::host_str` gives it, IPv6
+/// bracketed), so plain-HTTP rules elsewhere, such as LNURL's, share the
+/// relays' definition of local.
+pub(crate) fn is_local_or_onion_host(host: &str) -> bool {
+    nostr_sdk::prelude::RelayUrl::parse(&format!("ws://{host}"))
+        .is_ok_and(|url| is_local_or_onion(&url))
 }
 
 /// How long to wait for the wallet-connect relay before giving up on this

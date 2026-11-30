@@ -10,6 +10,7 @@
 //! the Flutter-facing surface lives.
 
 use std::str::FromStr;
+use std::sync::OnceLock;
 
 use anyhow::{anyhow, bail};
 use flutter_rust_bridge::frb;
@@ -70,16 +71,13 @@ fn service_reason(json: &serde_json::Value) -> Option<String> {
 /// with the reason alongside a 4xx are covered too — `error_for_status()`, which
 /// `lnurl-rs` calls first, discards the body in exactly that case.
 async fn fetch_json(url: &str) -> Result<serde_json::Value, EcashAppError> {
-    let response = crate::net::http_client()
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| {
-            EcashAppError::other(format!(
-                "LNURL request failed: {}",
-                redact_request_error(url, e)
-            ))
-        })?;
+    check_lnurl_url(url).map_err(EcashAppError::other)?;
+    let response = lnurl_http_client().get(url).send().await.map_err(|e| {
+        EcashAppError::other(format!(
+            "LNURL request failed: {}",
+            redact_request_error(url, e)
+        ))
+    })?;
 
     let status = response.status();
     let body = response.text().await.map_err(|e| {
@@ -256,8 +254,15 @@ pub struct LnurlWithdrawParams {
 /// Fetch withdraw parameters from a LNURLw HTTPS endpoint (LUD-03 / LUD-17).
 /// Pure read — no side effects. Call this before showing the user anything to
 /// confirm, and well before any money moves.
+///
+/// Accepts the `http(s)://` URL or a raw `lnurlw://` URI, which
+/// [`withdraw_uri_to_http`] converts. Deep links pass the raw URI, so only Rust
+/// decides which hosts may use plain HTTP.
 pub(crate) async fn fetch_withdraw_params(url: &str) -> anyhow::Result<LnurlWithdrawParams> {
-    let resp: serde_json::Value = crate::net::http_client()
+    let converted = withdraw_uri_to_http(url);
+    let url = converted.as_deref().unwrap_or(url);
+    check_lnurl_url(url).map_err(|e| anyhow!(e))?;
+    let resp: serde_json::Value = lnurl_http_client()
         .get(url)
         .send()
         .await
@@ -281,15 +286,81 @@ pub(crate) async fn fetch_withdraw_params(url: &str) -> anyhow::Result<LnurlWith
 /// a request that failed may never have reached the server, so a logged
 /// secret could still be redeemable. The host alone is enough to tell which
 /// service failed.
+///
+/// The cause chain is kept (`{:#}`): it says *why* the request failed, such as
+/// a redirect refused by [`lnurl_http_client`], and none of it carries the URL.
 fn redact_request_error(url: &str, e: reqwest::Error) -> String {
-    let error = e.without_url();
+    let error = format!("{:#}", anyhow::Error::new(e.without_url()));
     match reqwest::Url::parse(url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
     {
         Some(host) => format!("{error} (host {host})"),
-        None => error.to_string(),
+        None => error,
     }
+}
+
+/// Why an LNURL URL may not be fetched, if it may not. The reason never
+/// includes the URL, which may carry one-time secrets.
+///
+/// HTTPS only, except plain HTTP to a local or `.onion` host (the same hosts
+/// relays may reach over `ws://`), which regtest and local development use.
+/// Anywhere else, anyone on the network path could swap the pay invoice for
+/// their own of the same amount, which [`verify_invoice`] cannot detect, or
+/// read a withdraw's `k1` and a Boltcard's `p`/`c`. Credentials in the URL are
+/// refused too: no LNURL service needs them, and `user@host` is how a URL is
+/// made to look like it points somewhere it does not.
+fn insecure_lnurl_reason(url: &reqwest::Url) -> Option<&'static str> {
+    let allowed = match url.scheme() {
+        "https" => true,
+        "http" => url
+            .host_str()
+            .is_some_and(crate::nostr::is_local_or_onion_host),
+        _ => false,
+    };
+    if !allowed {
+        return Some("LNURL must use https:// (plain http:// only to a local or .onion host)");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Some("LNURL URL must not contain credentials");
+    }
+    None
+}
+
+/// Refuse `url` unless [`insecure_lnurl_reason`] allows it. Every LNURL request
+/// goes through here, however its URL arrived: a bech32 LNURL, a Lightning
+/// Address, a server-supplied callback, or `lnurlw://`.
+fn check_lnurl_url(url: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid LNURL URL: {e}"))?;
+    insecure_lnurl_reason(&parsed).map_or(Ok(()), |reason| Err(reason.to_string()))
+}
+
+/// reqwest's own default; the custom policy below has to enforce it itself.
+const LNURL_MAX_REDIRECTS: usize = 10;
+
+static LNURL_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+/// HTTP client for LNURL. reqwest follows redirects by default, including from
+/// `https://` to `http://`, so every hop is held to [`insecure_lnurl_reason`]
+/// too. Separate from [`crate::net::http_client`] so the policy cannot affect
+/// unrelated requests.
+fn lnurl_http_client() -> reqwest::Client {
+    LNURL_CLIENT
+        .get_or_init(|| {
+            crate::net::http_client_builder()
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    if attempt.previous().len() >= LNURL_MAX_REDIRECTS {
+                        return attempt.error("too many redirects");
+                    }
+                    match insecure_lnurl_reason(attempt.url()) {
+                        Some(reason) => attempt.error(reason),
+                        None => attempt.follow(),
+                    }
+                }))
+                .build()
+                .expect("Could not build LNURL HTTP client")
+        })
+        .clone()
 }
 
 fn parse_withdraw_response(resp: serde_json::Value) -> anyhow::Result<LnurlWithdrawParams> {
@@ -370,8 +441,10 @@ fn build_withdraw_callback_url(callback: &str, k1: &str, invoice: &str) -> Strin
     format!("{}{}k1={}&pr={}", callback, separator, k1, invoice)
 }
 
-/// Convert an `lnurlw://` URI to its `http(s)://` equivalent (LUD-17).
-/// Local hosts and `.onion` addresses use plain `http`; everything else uses `https`.
+/// Convert an `lnurlw://` URI to its `http(s)://` equivalent (LUD-17): plain
+/// `http` for a local or `.onion` host, `https` otherwise. Returns `None` for
+/// anything else, including a URI without a host or with `user@` credentials,
+/// which only serve to disguise the real host.
 pub(crate) fn withdraw_uri_to_http(uri: &str) -> Option<String> {
     // Must start with the lnurlw scheme (case-insensitive). `get` rather than a
     // slice so a multi-byte char straddling the prefix returns None, not a panic.
@@ -380,18 +453,22 @@ pub(crate) fn withdraw_uri_to_http(uri: &str) -> Option<String> {
         return None;
     }
     let rest = &uri[PREFIX.len()..];
-    // Extract host (everything before the first '/' or '?').
-    let host = rest.split(['/', '?']).next().unwrap_or(rest);
-    // Strip port if present. Hosts are case-insensitive, so compare lowercased.
-    let host_no_port = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
-    const LOCAL_HOSTS: &[&str] = &["localhost", "127.0.0.1", "10.0.2.2"];
-    let scheme = if host_no_port.ends_with(".onion") || LOCAL_HOSTS.contains(&host_no_port.as_str())
+    // Checked before parsing: for an `https` URL the parser skips extra slashes,
+    // so `lnurlw:///withdraw` would come back with `withdraw` as its host.
+    if rest.is_empty() || rest.starts_with('/') {
+        return None;
+    }
+    let mut url = reqwest::Url::parse(&format!("https://{rest}")).ok()?;
+    if insecure_lnurl_reason(&url).is_some() {
+        return None;
+    }
+    if url
+        .host_str()
+        .is_some_and(crate::nostr::is_local_or_onion_host)
     {
-        "http"
-    } else {
-        "https"
-    };
-    Some(format!("{scheme}://{rest}"))
+        url.set_scheme("http").ok()?;
+    }
+    Some(url.to_string())
 }
 
 #[cfg(test)]

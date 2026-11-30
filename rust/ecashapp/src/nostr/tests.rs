@@ -1,9 +1,10 @@
 use super::{
-    check_nwc_budget, check_nwc_payment_limit, check_relay_url, record_nwc_spend,
-    unparseable_request_error, window_state, NostrClient, NostrProfile, NostrWalletConnectV2Config,
-    NwcError, NwcErrorCode, NwcSpendWindow, PublicFederation, Timestamp,
-    WalletConnectErrorResponse, WalletConnectRequest, WalletConnectResponse, NWC_BUDGET_WINDOW,
-    NWC_DEFAULT_DAILY_BUDGET_MSATS, NWC_DEFAULT_MAX_PAYMENT_MSATS, NWC_SUPPORTED_METHODS,
+    check_nwc_budget, check_nwc_payment_limit, check_relay_url, is_local_or_onion_host,
+    record_nwc_spend, unparseable_request_error, window_state, NostrClient, NostrProfile,
+    NostrWalletConnectV2Config, NwcError, NwcErrorCode, NwcSpendWindow, PublicFederation,
+    Timestamp, WalletConnectErrorResponse, WalletConnectRequest, WalletConnectResponse,
+    NWC_BUDGET_WINDOW, NWC_DEFAULT_DAILY_BUDGET_MSATS, NWC_DEFAULT_MAX_PAYMENT_MSATS,
+    NWC_SUPPORTED_METHODS,
 };
 use bitcoin::Network;
 use fedimint_bip39::Mnemonic;
@@ -1138,5 +1139,33 @@ fn test_relay_url_rejects_ws_for_public_relays() {
 fn test_relay_url_rejects_non_relay_urls() {
     for relay in ["https://relay.damus.io", "not a url", ""] {
         assert!(check_relay_url(relay).is_err(), "{relay}");
+    }
+}
+
+#[test]
+fn test_local_or_onion_host_matches_the_relay_rule() {
+    // Bare hosts, as `Url::host_str` gives them; shared with LNURL.
+    for host in [
+        "localhost",
+        "127.0.0.1",
+        "[::1]",
+        "10.0.2.2",
+        "192.168.1.10",
+        "100.100.1.1",
+        "[fd00::1]",
+        "umbrel.local",
+        "relay.lan",
+        "abcdefghijklmnop.onion",
+    ] {
+        assert!(is_local_or_onion_host(host), "{host}");
+    }
+    for host in [
+        "relay.damus.io",
+        "8.8.8.8",
+        "[2001:db8::1]",
+        "local.example.com",
+        "",
+    ] {
+        assert!(!is_local_or_onion_host(host), "{host}");
     }
 }
