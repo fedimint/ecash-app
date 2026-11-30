@@ -1,6 +1,6 @@
 {
   inputs = {
-    fedimint.url = "github:fedimint/fedimint?ref=v0.12.0";
+    fedimint.url = "github:fedimint/fedimint?ref=v0.13.1";
 
     # Google re-published platform-tools_r37.0.0-darwin.zip in place, so the sha1
     # pinned by the android-nixpkgs that fedimint -> flakebox locks no longer

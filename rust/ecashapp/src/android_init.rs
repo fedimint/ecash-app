@@ -4,7 +4,8 @@
 //! by `iroh`, fedimint's guardian transport), the crates that read the device's
 //! network configuration do so through the Android framework. They reach the
 //! `JavaVM` and the `Context` via the `ndk_context` crate's global
-//! `AndroidContext` — e.g. `hickory-resolver`'s `system_conf/android.rs` calls
+//! `AndroidContext` — e.g. `n0-dns-resolver`'s `system_config/android.rs` (which
+//! replaced hickory-resolver 0.26 in iroh 1.3) calls
 //! `ndk_context::android_context()` to read DNS servers from `ConnectivityManager`.
 //! Older hickory (0.25.2) used `resolv-conf` instead and never touched this.
 //!
