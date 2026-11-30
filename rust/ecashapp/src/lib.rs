@@ -17,6 +17,7 @@ mod net;
 mod nostr;
 mod parse;
 mod pin;
+mod storage;
 mod tap_transfer;
 mod wallet;
 mod words;
@@ -58,7 +59,7 @@ use fedimint_lnv2_client::FinalReceiveOperationState;
 use fedimint_mint_client::{OOBNotes, ReissueExternalNotesState, SpendOOBState};
 use fedimint_rocksdb::RocksDb;
 use lightning_invoice::Bolt11Invoice;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{str::FromStr, sync::Arc};
 
@@ -81,20 +82,40 @@ fn get_multimint() -> Multimint {
     MULTIMINT.get().expect("Multimint not initialized").clone()
 }
 
+/// Directory name of the wallet database inside the app's data directory.
+const DB_DIR_NAME: &str = "client.db";
+
 async fn get_database(path: String) -> Database {
     DATABASE
         .get_or_init(|| async {
-            let db_path = PathBuf::from_str(&path)
-                .expect("Could not parse db path")
-                .join("client.db");
-            RocksDb::build(db_path)
+            let data_dir = PathBuf::from_str(&path).expect("Could not parse db path");
+            // Before opening, so a new database is created inside a directory
+            // nobody else can enter...
+            restrict_data_dir(&data_dir).await;
+            let db = RocksDb::build(data_dir.join(DB_DIR_NAME))
                 .open()
                 .await
-                .expect("Could not open database")
-                .into()
+                .expect("Could not open database");
+            // ...and after, to tighten the files this open just created.
+            restrict_data_dir(&data_dir).await;
+            db.into()
         })
         .await
         .clone()
+}
+
+/// Owner-only permissions on the wallet data, see [`storage`]. Runs on every
+/// start, so existing installs are fixed without a migration.
+async fn restrict_data_dir(data_dir: &Path) {
+    for (path, e) in storage::restrict_to_owner(data_dir, DB_DIR_NAME) {
+        // Not fatal: the wallet is still usable, only less protected on a
+        // shared machine.
+        error_to_flutter(format!(
+            "Could not restrict permissions on {}: {e}",
+            path.display()
+        ))
+        .await;
+    }
 }
 
 pub(crate) fn get_nostr_client() -> Arc<RwLock<NostrClient>> {
