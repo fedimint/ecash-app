@@ -520,9 +520,49 @@ void main() {
       expect(isValidRelayUri('wss://relay.example.com:443'), true);
     });
 
-    test('accepts valid ws URIs', () {
-      expect(isValidRelayUri('ws://localhost:7777'), true);
-      expect(isValidRelayUri('ws://127.0.0.1:8080'), true);
+    test('accepts ws URIs for local and onion relays', () {
+      for (final relay in [
+        'ws://localhost:7777',
+        'ws://relay.localhost',
+        'ws://127.0.0.1:8080',
+        'ws://[::1]:7777',
+        'ws://10.0.2.2:7777', // Android emulator's host alias
+        'ws://192.168.1.10:7777',
+        'ws://172.16.0.5',
+        'ws://169.254.1.1',
+        'ws://100.100.1.1:4848', // CGNAT / Tailscale
+        'ws://[fd00::1]:7777',
+        'ws://[::ffff:192.168.1.10]:7777',
+        'ws://umbrel.local:4848',
+        'ws://Relay.LAN',
+        'ws://relay.home.arpa',
+        'ws://relay.internal',
+        'ws://abcdefghijklmnop.onion',
+      ]) {
+        expect(isValidRelayUri(relay), true, reason: relay);
+        expect(isInsecurePublicRelayUri(relay), false, reason: relay);
+      }
+    });
+
+    test('rejects ws URIs for public relays and explains why', () {
+      for (final relay in [
+        'ws://relay.damus.io',
+        'ws://relay.example.com:80',
+        'ws://8.8.8.8:7777',
+        'ws://172.32.0.1', // just outside 172.16.0.0/12
+        'ws://[2001:db8::1]:7777',
+        'ws://[::ffff:8.8.8.8]:7777',
+        'ws://local.example.com',
+        'ws://relay.lan.example.com',
+      ]) {
+        expect(isValidRelayUri(relay), false, reason: relay);
+        expect(isInsecurePublicRelayUri(relay), true, reason: relay);
+      }
+    });
+
+    test('accepts wss URIs to local hosts too', () {
+      expect(isValidRelayUri('wss://192.168.1.10:7777'), true);
+      expect(isInsecurePublicRelayUri('wss://relay.damus.io'), false);
     });
 
     test('rejects http/https URIs', () {
@@ -530,10 +570,9 @@ void main() {
       expect(isValidRelayUri('http://relay.damus.io'), false);
     });
 
-    test('rejects URIs without authority', () {
+    test('rejects URIs without a host', () {
       expect(isValidRelayUri('wss:'), false);
-      // Note: 'wss://' has an empty authority which passes hasAuthority check
-      // This is technically valid URI parsing behavior
+      expect(isValidRelayUri('wss://'), false);
     });
 
     test('rejects empty string', () {
@@ -543,6 +582,17 @@ void main() {
     test('rejects malformed URIs', () {
       expect(isValidRelayUri('not a uri'), false);
       expect(isValidRelayUri('://missing-scheme'), false);
+    });
+
+    test('only flags malformed input as invalid, not as insecure', () {
+      for (final relay in [
+        '',
+        'not a uri',
+        'https://relay.damus.io',
+        'ws://',
+      ]) {
+        expect(isInsecurePublicRelayUri(relay), false, reason: relay);
+      }
     });
   });
 

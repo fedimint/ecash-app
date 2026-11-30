@@ -163,6 +163,13 @@ class _RelaysState extends State<Relays> {
                         border: _inputBorder(borderColor),
                         enabledBorder: _inputBorder(borderColor),
                         focusedBorder: _inputBorder(borderColor),
+                        errorBorder: _inputBorder(borderColor),
+                        focusedErrorBorder: _inputBorder(borderColor),
+                        errorText:
+                            isInsecurePublicRelayUri(_inputText)
+                                ? context.l10n.relayRequiresWss
+                                : null,
+                        errorMaxLines: 2,
                       ),
                     ),
                   ),

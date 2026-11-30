@@ -1581,6 +1581,10 @@
 
   "couldNotAddRelay": "Could not add relay",
   "@couldNotAddRelay": {},
+  "relayRequiresWss": "Use wss://. Unencrypted ws:// is only allowed for local or .onion relays.",
+  "@relayRequiresWss": {
+    "description": "Shown under the relay URL field when a public relay is entered with plain ws://"
+  },
 
   "couldNotDeleteRelay": "Could not delete relay",
   "@couldNotDeleteRelay": {},

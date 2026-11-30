@@ -1,9 +1,9 @@
 use super::{
-    check_nwc_budget, check_nwc_payment_limit, record_nwc_spend, unparseable_request_error,
-    window_state, NostrClient, NostrProfile, NostrWalletConnectV2Config, NwcError, NwcErrorCode,
-    NwcSpendWindow, PublicFederation, Timestamp, WalletConnectErrorResponse, WalletConnectRequest,
-    WalletConnectResponse, NWC_BUDGET_WINDOW, NWC_DEFAULT_DAILY_BUDGET_MSATS,
-    NWC_DEFAULT_MAX_PAYMENT_MSATS, NWC_SUPPORTED_METHODS,
+    check_nwc_budget, check_nwc_payment_limit, check_relay_url, record_nwc_spend,
+    unparseable_request_error, window_state, NostrClient, NostrProfile, NostrWalletConnectV2Config,
+    NwcError, NwcErrorCode, NwcSpendWindow, PublicFederation, Timestamp,
+    WalletConnectErrorResponse, WalletConnectRequest, WalletConnectResponse, NWC_BUDGET_WINDOW,
+    NWC_DEFAULT_DAILY_BUDGET_MSATS, NWC_DEFAULT_MAX_PAYMENT_MSATS, NWC_SUPPORTED_METHODS,
 };
 use bitcoin::Network;
 use fedimint_bip39::Mnemonic;
@@ -1080,5 +1080,63 @@ fn test_unparseable_requests_that_name_a_method_get_an_answer() {
     // Without a method there is no result_type to reply under.
     for raw in ["not json", r#"{"params":{}}"#, r#"{"method":42}"#, "[]"] {
         assert!(unparseable_request_error(raw).is_none(), "answered {raw:?}");
+    }
+}
+
+#[test]
+fn test_relay_url_accepts_wss_anywhere() {
+    for relay in [
+        "wss://relay.damus.io",
+        "wss://relay.example.com:443",
+        "wss://192.168.1.10:7777",
+    ] {
+        assert!(check_relay_url(relay).is_ok(), "{relay}");
+    }
+}
+
+#[test]
+fn test_relay_url_accepts_ws_for_local_relays() {
+    for relay in [
+        "ws://localhost:7777",
+        "ws://relay.localhost",
+        "ws://127.0.0.1:8080",
+        "ws://[::1]:7777",
+        // Android emulator's alias for the host machine.
+        "ws://10.0.2.2:7777",
+        "ws://192.168.1.10:7777",
+        "ws://172.16.0.5",
+        "ws://169.254.1.1",
+        // CGNAT range, which Tailscale uses.
+        "ws://100.100.1.1:4848",
+        "ws://[fd00::1]:7777",
+        "ws://umbrel.local:4848",
+        "ws://relay.lan",
+        "ws://relay.home.arpa",
+        "ws://relay.internal",
+        "ws://abcdefghijklmnop.onion",
+    ] {
+        assert!(check_relay_url(relay).is_ok(), "{relay}");
+    }
+}
+
+#[test]
+fn test_relay_url_rejects_ws_for_public_relays() {
+    for relay in [
+        "ws://relay.damus.io",
+        "ws://relay.example.com:80",
+        "ws://8.8.8.8:7777",
+        "ws://[2001:db8::1]:7777",
+        // A local-looking label is not a local suffix.
+        "ws://local.example.com",
+        "ws://relay.lan.example.com",
+    ] {
+        assert!(check_relay_url(relay).is_err(), "{relay}");
+    }
+}
+
+#[test]
+fn test_relay_url_rejects_non_relay_urls() {
+    for relay in ["https://relay.damus.io", "not a url", ""] {
+        assert!(check_relay_url(relay).is_err(), "{relay}");
     }
 }

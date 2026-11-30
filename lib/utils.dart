@@ -386,14 +386,83 @@ Future<void> showExplorerConfirmation(BuildContext context, Uri url) async {
   }
 }
 
+/// A relay URL the app will accept: `wss://` anywhere, or plain `ws://` only
+/// for a local or `.onion` relay. Mirrors `check_relay_url` in
+/// `rust/ecashapp/src/nostr.rs`, which is the real boundary; this only lets the
+/// input field say why a URL is refused before the user submits it.
 bool isValidRelayUri(String input) {
-  if (input.isEmpty) return false;
+  final uri = _parseRelayUri(input);
+  if (uri == null) return false;
+  return uri.scheme == 'wss' || _isLocalRelayHost(uri.host);
+}
+
+/// True for a well-formed `ws://` URL to a public host, which
+/// [isValidRelayUri] refuses only because it is unencrypted. Lets the input
+/// field explain that, rather than just disabling the add button.
+bool isInsecurePublicRelayUri(String input) {
+  final uri = _parseRelayUri(input);
+  return uri != null && uri.scheme == 'ws' && !_isLocalRelayHost(uri.host);
+}
+
+Uri? _parseRelayUri(String input) {
+  if (input.isEmpty) return null;
+  final Uri uri;
   try {
-    final uri = Uri.parse(input);
-    return (uri.scheme == 'wss' || uri.scheme == 'ws') && uri.hasAuthority;
+    uri = Uri.parse(input);
   } catch (_) {
-    return false;
+    return null;
   }
+  if ((uri.scheme != 'wss' && uri.scheme != 'ws') || uri.host.isEmpty) {
+    return null;
+  }
+  return uri;
+}
+
+const _localRelayDomainSuffixes = [
+  '.localhost',
+  '.local',
+  '.lan',
+  '.home.arpa',
+  '.internal',
+  '.onion',
+];
+
+/// Hosts where plaintext `ws://` never crosses the public internet, or is
+/// already encrypted (Tor). Same set as nostr-sdk's `RelayUrl::is_local_addr`
+/// plus the suffixes in `LOCAL_RELAY_DOMAIN_SUFFIXES`.
+bool _isLocalRelayHost(String host) {
+  final lower = host.toLowerCase();
+  if (lower == 'localhost' ||
+      _localRelayDomainSuffixes.any((suffix) => lower.endsWith(suffix))) {
+    return true;
+  }
+  final address = InternetAddress.tryParse(lower);
+  if (address == null) return false;
+  final bytes = address.rawAddress;
+  if (address.type == InternetAddressType.IPv4) {
+    return _isLocalIPv4(bytes);
+  }
+  // ::ffff:a.b.c.d is an IPv4 address in disguise.
+  final isV4Mapped =
+      bytes.sublist(0, 10).every((b) => b == 0) &&
+      bytes[10] == 0xff &&
+      bytes[11] == 0xff;
+  if (isV4Mapped) return _isLocalIPv4(bytes.sublist(12));
+  return address.isLoopback ||
+      bytes.every((b) => b == 0) || // ::
+      (bytes[0] & 0xfe) == 0xfc || // fc00::/7 unique local
+      (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80); // fe80::/10 link-local
+}
+
+bool _isLocalIPv4(List<int> b) {
+  return b[0] == 127 || // loopback
+      b[0] == 10 || // private, incl. the Android emulator's 10.0.2.2
+      (b[0] == 172 && (b[1] & 0xf0) == 16) || // 172.16.0.0/12
+      (b[0] == 192 && b[1] == 168) || // 192.168.0.0/16
+      (b[0] == 169 && b[1] == 254) || // link-local
+      (b[0] == 100 && (b[1] & 0xc0) == 64) || // CGNAT, used by Tailscale
+      b.every((x) => x == 0) || // 0.0.0.0
+      b.every((x) => x == 255); // broadcast
 }
 
 bool get isMobile {

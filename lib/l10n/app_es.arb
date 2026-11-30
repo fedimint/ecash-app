@@ -442,6 +442,7 @@
   "deleteRelay": "Eliminar relé",
   "noRelaysFound": "No se encontraron relés.",
   "couldNotAddRelay": "No se pudo agregar el relé",
+  "relayRequiresWss": "Usa wss://. El ws:// sin cifrar solo se permite para relés locales o .onion.",
   "couldNotDeleteRelay": "No se pudo eliminar el relé",
   "depositInstructions": "Puede usar esta dirección para depositar fondos en la federación:",
   "addressIndex": "Índice de dirección",

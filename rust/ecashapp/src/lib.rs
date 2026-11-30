@@ -174,9 +174,11 @@ pub(crate) async fn payment_error_to_flutter(federation_id: FederationId, error:
 }
 
 #[frb]
-pub async fn add_recovery_relay(relay: String) {
+pub async fn add_recovery_relay(relay: String) -> anyhow::Result<()> {
+    nostr::check_relay_url(&relay)?;
     let mut relays = get_recovery_relays().await.lock().await;
     relays.push(relay);
+    Ok(())
 }
 
 #[frb]
