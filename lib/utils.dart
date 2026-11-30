@@ -35,10 +35,8 @@ class AppLogger {
   AppLogger._internal();
 
   static Future<void> init() async {
-    Directory? dir;
-    if (Platform.isAndroid) {
-      dir = await getExternalStorageDirectory();
-    } else if (Platform.isLinux) {
+    final Directory dir;
+    if (Platform.isLinux) {
       final appName = kDebugMode ? 'ecash-app-dev' : 'ecash-app';
       final homeDir = Platform.environment['HOME']!;
       dir = Directory('$homeDir/.local/share/$appName');
@@ -48,14 +46,38 @@ class AppLogger {
     } else {
       dir = await getApplicationDocumentsDirectory();
     }
-    final logFile = File('${dir!.path}/ecashapp/ecashapp.txt');
+    final logFile = File('${dir.path}/ecashapp/ecashapp.txt');
 
     if (!(await logFile.exists())) {
       await logFile.create(recursive: true);
     }
     _logFile = logFile;
 
+    if (Platform.isAndroid) {
+      await _deleteLegacyAndroidLog();
+    }
+
     instance.info("Logger initialized. Log file: ${logFile.path}");
+  }
+
+  /// Android used to write the log to the app's external files directory,
+  /// which other apps with storage permission can read on Android 10 and
+  /// older. It now lives in private app storage like on every other platform,
+  /// so remove what is left in the old location. Runs every start, which is
+  /// a single existence check once the old directory is gone.
+  static Future<void> _deleteLegacyAndroidLog() async {
+    try {
+      final external = await getExternalStorageDirectory();
+      if (external == null) return;
+      final legacy = Directory('${external.path}/ecashapp');
+      if (await legacy.exists()) {
+        await legacy.delete(recursive: true);
+        instance.info("Deleted the log left in external storage");
+      }
+    } catch (e) {
+      // Best effort: failing to clean up must not stop logging.
+      instance.warn("Could not delete the log left in external storage: $e");
+    }
   }
 
   /// Roll over once the log passes this size, keeping one previous generation.
