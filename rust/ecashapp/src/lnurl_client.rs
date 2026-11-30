@@ -74,13 +74,20 @@ async fn fetch_json(url: &str) -> Result<serde_json::Value, EcashAppError> {
         .get(url)
         .send()
         .await
-        .map_err(|e| EcashAppError::other(format!("LNURL request failed: {e}")))?;
+        .map_err(|e| {
+            EcashAppError::other(format!(
+                "LNURL request failed: {}",
+                redact_request_error(url, e)
+            ))
+        })?;
 
     let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|e| EcashAppError::other(format!("LNURL response could not be read: {e}")))?;
+    let body = response.text().await.map_err(|e| {
+        EcashAppError::other(format!(
+            "LNURL response could not be read: {}",
+            redact_request_error(url, e)
+        ))
+    })?;
 
     let json: serde_json::Value = match serde_json::from_str(&body) {
         Ok(json) => json,
@@ -253,10 +260,36 @@ pub(crate) async fn fetch_withdraw_params(url: &str) -> anyhow::Result<LnurlWith
     let resp: serde_json::Value = crate::net::http_client()
         .get(url)
         .send()
-        .await?
+        .await
+        .map_err(|e| anyhow!("LNURLw request failed: {}", redact_request_error(url, e)))?
         .json()
-        .await?;
+        .await
+        .map_err(|e| {
+            anyhow!(
+                "LNURLw response could not be read: {}",
+                redact_request_error(url, e)
+            )
+        })?;
     parse_withdraw_response(resp)
+}
+
+/// Describe a failed LNURL request without its URL.
+///
+/// reqwest appends the full request URL to its error text ("... for url
+/// (https://...)"). LNURL URLs carry one-time secrets: a Boltcard tap's `p`/`c`,
+/// a withdraw's `k1`. These errors reach the persistent log through Dart, and
+/// a request that failed may never have reached the server, so a logged
+/// secret could still be redeemable. The host alone is enough to tell which
+/// service failed.
+fn redact_request_error(url: &str, e: reqwest::Error) -> String {
+    let error = e.without_url();
+    match reqwest::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+    {
+        Some(host) => format!("{error} (host {host})"),
+        None => error.to_string(),
+    }
 }
 
 fn parse_withdraw_response(resp: serde_json::Value) -> anyhow::Result<LnurlWithdrawParams> {

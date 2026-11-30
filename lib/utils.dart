@@ -83,16 +83,24 @@ class AppLogger {
   /// Roll over once the log passes this size, keeping one previous generation.
   /// Bounds on-disk history to ~2x this, so a leak that slips through has a
   /// finite lifetime instead of living in the file forever.
-  static const int _maxLogBytes = 2 * 1024 * 1024;
+  @visibleForTesting
+  static const int maxLogBytes = 2 * 1024 * 1024;
+
+  /// Points the logger at [file] without [init]'s platform lookup.
+  @visibleForTesting
+  static set logFileForTesting(File? file) => _logFile = file;
 
   void _log(String level, String message) {
     final timestamp = DateTime.now().toIso8601String();
-    final formatted = "[$timestamp] [$level] $message";
+    _write("[$timestamp] [$level] $message");
+  }
 
-    // Print to console
+  /// The single path to the log file, so every line, Dart's or Rust's, goes
+  /// through rotation. Rust lines used to append directly and grew the file
+  /// without bound.
+  void _write(String formatted) {
     debugPrint(formatted);
 
-    // Write to file
     final logFile = _logFile;
     if (logFile == null) return;
     _rotateIfOversized();
@@ -107,7 +115,7 @@ class AppLogger {
     final logFile = _logFile;
     if (logFile == null) return;
     try {
-      if (!logFile.existsSync() || logFile.lengthSync() < _maxLogBytes) {
+      if (!logFile.existsSync() || logFile.lengthSync() < maxLogBytes) {
         return;
       }
       final previous = File('${logFile.path}.1');
@@ -161,19 +169,7 @@ class AppLogger {
     }
 
     final timestamp = DateTime.now().toIso8601String();
-    final formatted = "[$timestamp] [RUST] [$logLevel] $message";
-
-    // Print to console
-    debugPrint(formatted);
-
-    // Write to file
-    final logFile = _logFile;
-    if (logFile == null) return;
-    logFile.writeAsStringSync(
-      "$formatted\n",
-      mode: FileMode.append,
-      flush: true,
-    );
+    _write("[$timestamp] [RUST] [$logLevel] $message");
   }
 
   void info(String message) => _log("INFO", message);

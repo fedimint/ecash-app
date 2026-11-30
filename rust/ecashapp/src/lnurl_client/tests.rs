@@ -351,3 +351,48 @@ fn withdraw_uri_to_http_short_input_returns_none() {
     assert!(withdraw_uri_to_http("lnurlw:").is_none());
     assert!(withdraw_uri_to_http("").is_none());
 }
+
+// --- redact_request_error ---
+
+/// A real reqwest error whose URL carries Boltcard-style secrets. Port 1 on
+/// loopback refuses the connection immediately, so no network is involved.
+async fn failed_request(url: &str) -> reqwest::Error {
+    crate::net::http_client()
+        .get(url)
+        .send()
+        .await
+        .expect_err("nothing listens on port 1")
+}
+
+const SECRET_URL: &str = "http://127.0.0.1:1/boltcard?p=SECRETP0000&c=SECRETC0000&k1=SECRETK1";
+
+#[tokio::test]
+async fn test_redacted_request_error_drops_the_url_secrets() {
+    let error = failed_request(SECRET_URL).await;
+    // Guards the premise: without redaction, reqwest leaks the query.
+    assert!(error.to_string().contains("SECRETP0000"), "{error}");
+
+    let message = redact_request_error(SECRET_URL, error);
+
+    assert!(!message.contains("SECRET"), "{message}");
+    assert!(message.contains("host 127.0.0.1"), "{message}");
+}
+
+#[tokio::test]
+async fn test_fetch_json_error_does_not_leak_the_url() {
+    let error = fetch_json(SECRET_URL)
+        .await
+        .expect_err("nothing listens on port 1");
+    let message = error.to_string();
+    assert!(!message.contains("SECRET"), "{message}");
+}
+
+#[tokio::test]
+async fn test_fetch_withdraw_params_error_does_not_leak_the_url() {
+    let error = fetch_withdraw_params(SECRET_URL)
+        .await
+        .expect_err("nothing listens on port 1");
+    // `{:#}` includes the whole cause chain, as the bridge does.
+    let message = format!("{error:#} {error:?}");
+    assert!(!message.contains("SECRET"), "{message}");
+}
