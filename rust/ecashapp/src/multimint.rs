@@ -4530,6 +4530,9 @@ impl Multimint {
         LightningSendOutcome::Failure(EcashAppError::other("LNv1 send: no final state"))
     }
 
+    /// Internal: the bridge goes through `crate::await_receive`, which turns
+    /// the opaque final state into success-or-error for Dart.
+    #[flutter_rust_bridge::frb(ignore)]
     pub async fn await_receive(
         &self,
         federation_id: &FederationId,
