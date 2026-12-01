@@ -329,6 +329,24 @@ fn withdraw_uri_to_http_onion_uses_http() {
 }
 
 #[test]
+fn withdraw_uri_to_http_keeps_explicit_ports() {
+    // `:443` is the https default, so it must survive the switch to http
+    // rather than being dropped and turning into port 80.
+    assert_eq!(
+        withdraw_uri_to_http("lnurlw://localhost:443/withdraw?k1=abc"),
+        Some("http://localhost:443/withdraw?k1=abc".to_string())
+    );
+    assert_eq!(
+        withdraw_uri_to_http("lnurlw://localhost/withdraw?k1=abc"),
+        Some("http://localhost/withdraw?k1=abc".to_string())
+    );
+    assert_eq!(
+        withdraw_uri_to_http("lnurlw://pay.example.com:80/withdraw?k1=abc"),
+        Some("https://pay.example.com:80/withdraw?k1=abc".to_string())
+    );
+}
+
+#[test]
 fn withdraw_uri_to_http_wrong_scheme_returns_none() {
     assert!(withdraw_uri_to_http("lnurl://example.com/withdraw").is_none());
     assert!(withdraw_uri_to_http("https://example.com/withdraw").is_none());

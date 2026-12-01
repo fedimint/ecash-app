@@ -458,15 +458,20 @@ pub(crate) fn withdraw_uri_to_http(uri: &str) -> Option<String> {
     if rest.is_empty() || rest.starts_with('/') {
         return None;
     }
-    let mut url = reqwest::Url::parse(&format!("https://{rest}")).ok()?;
-    if insecure_lnurl_reason(&url).is_some() {
-        return None;
-    }
-    if url
+    let url = reqwest::Url::parse(&format!("https://{rest}")).ok()?;
+    // Local hosts are re-parsed as http rather than switched with `set_scheme`:
+    // the https parse already dropped an explicit `:443` as the default port,
+    // so switching the scheme would silently move the request to port 80.
+    let url = if url
         .host_str()
         .is_some_and(crate::nostr::is_local_or_onion_host)
     {
-        url.set_scheme("http").ok()?;
+        reqwest::Url::parse(&format!("http://{rest}")).ok()?
+    } else {
+        url
+    };
+    if insecure_lnurl_reason(&url).is_some() {
+        return None;
     }
     Some(url.to_string())
 }
