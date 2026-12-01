@@ -329,6 +329,24 @@ fn withdraw_uri_to_http_onion_uses_http() {
 }
 
 #[test]
+fn withdraw_uri_to_http_keeps_explicit_ports() {
+    // `:443` is the https default, so it must survive the switch to http
+    // rather than being dropped and turning into port 80.
+    assert_eq!(
+        withdraw_uri_to_http("lnurlw://localhost:443/withdraw?k1=abc"),
+        Some("http://localhost:443/withdraw?k1=abc".to_string())
+    );
+    assert_eq!(
+        withdraw_uri_to_http("lnurlw://localhost/withdraw?k1=abc"),
+        Some("http://localhost/withdraw?k1=abc".to_string())
+    );
+    assert_eq!(
+        withdraw_uri_to_http("lnurlw://pay.example.com:80/withdraw?k1=abc"),
+        Some("https://pay.example.com:80/withdraw?k1=abc".to_string())
+    );
+}
+
+#[test]
 fn withdraw_uri_to_http_wrong_scheme_returns_none() {
     assert!(withdraw_uri_to_http("lnurl://example.com/withdraw").is_none());
     assert!(withdraw_uri_to_http("https://example.com/withdraw").is_none());
@@ -336,18 +354,217 @@ fn withdraw_uri_to_http_wrong_scheme_returns_none() {
 
 #[test]
 fn withdraw_uri_to_http_uppercase_scheme_is_accepted() {
+    // Hosts are case-insensitive, and URL parsing lowercases them.
     let result = withdraw_uri_to_http("LNURLW://Pay.Example.com/w?k1=abc");
-    assert_eq!(result, Some("https://Pay.Example.com/w?k1=abc".to_string()));
+    assert_eq!(result, Some("https://pay.example.com/w?k1=abc".to_string()));
 }
 
 #[test]
 fn withdraw_uri_to_http_uppercase_local_host_uses_http() {
     let result = withdraw_uri_to_http("LNURLW://LOCALHOST:8080/w?k1=abc");
-    assert_eq!(result, Some("http://LOCALHOST:8080/w?k1=abc".to_string()));
+    assert_eq!(result, Some("http://localhost:8080/w?k1=abc".to_string()));
 }
 
 #[test]
 fn withdraw_uri_to_http_short_input_returns_none() {
     assert!(withdraw_uri_to_http("lnurlw:").is_none());
     assert!(withdraw_uri_to_http("").is_none());
+}
+
+// --- redact_request_error ---
+
+/// A real reqwest error whose URL carries Boltcard-style secrets. Port 1 on
+/// loopback refuses the connection immediately, so no network is involved.
+async fn failed_request(url: &str) -> reqwest::Error {
+    crate::net::http_client()
+        .get(url)
+        .send()
+        .await
+        .expect_err("nothing listens on port 1")
+}
+
+const SECRET_URL: &str = "http://127.0.0.1:1/boltcard?p=SECRETP0000&c=SECRETC0000&k1=SECRETK1";
+
+#[tokio::test]
+async fn test_redacted_request_error_drops_the_url_secrets() {
+    let error = failed_request(SECRET_URL).await;
+    // Guards the premise: without redaction, reqwest leaks the query.
+    assert!(error.to_string().contains("SECRETP0000"), "{error}");
+
+    let message = redact_request_error(SECRET_URL, error);
+
+    assert!(!message.contains("SECRET"), "{message}");
+    assert!(message.contains("host 127.0.0.1"), "{message}");
+}
+
+#[tokio::test]
+async fn test_fetch_json_error_does_not_leak_the_url() {
+    let error = fetch_json(SECRET_URL)
+        .await
+        .expect_err("nothing listens on port 1");
+    let message = error.to_string();
+    assert!(!message.contains("SECRET"), "{message}");
+}
+
+#[tokio::test]
+async fn test_fetch_withdraw_params_error_does_not_leak_the_url() {
+    let error = fetch_withdraw_params(SECRET_URL)
+        .await
+        .expect_err("nothing listens on port 1");
+    // `{:#}` includes the whole cause chain, as the bridge does.
+    let message = format!("{error:#} {error:?}");
+    assert!(!message.contains("SECRET"), "{message}");
+}
+
+#[test]
+fn withdraw_uri_to_http_uses_http_for_any_local_network_host() {
+    // The same hosts relays may reach over ws://, not just loopback.
+    let result = withdraw_uri_to_http("lnurlw://192.168.1.10:5000/w?k1=abc");
+    assert_eq!(result.as_deref(), Some("http://192.168.1.10:5000/w?k1=abc"));
+    let result = withdraw_uri_to_http("lnurlw://lnbits.local/w?k1=abc");
+    assert_eq!(result.as_deref(), Some("http://lnbits.local/w?k1=abc"));
+}
+
+#[test]
+fn withdraw_uri_to_http_rejects_credentials_that_disguise_the_host() {
+    // A ':'-split host check reads this as `localhost` and downgrades
+    // evil.example.com to plain http://.
+    assert!(withdraw_uri_to_http("lnurlw://localhost:x@evil.example.com/w?k1=abc").is_none());
+    assert!(withdraw_uri_to_http("lnurlw://user@pay.example.com/w?k1=abc").is_none());
+}
+
+#[test]
+fn withdraw_uri_to_http_rejects_a_missing_host() {
+    assert!(withdraw_uri_to_http("lnurlw:///withdraw?k1=abc").is_none());
+    assert!(withdraw_uri_to_http("lnurlw://").is_none());
+}
+
+// --- LNURL URL policy ---
+
+#[test]
+fn test_check_lnurl_url_accepts_https_and_local_http() {
+    for url in [
+        "https://pay.example.com/.well-known/lnurlp/alice",
+        "http://localhost:5000/lnurlp",
+        "http://10.0.2.2:5000/lnurlp",
+        "http://192.168.1.10:5000/lnurlp",
+        "http://lnbits.local/lnurlp",
+        "http://abc.onion/lnurlp",
+    ] {
+        assert!(check_lnurl_url(url).is_ok(), "{url}");
+    }
+}
+
+#[test]
+fn test_check_lnurl_url_rejects_everything_else() {
+    for url in [
+        "http://pay.example.com/lnurlp",
+        "http://8.8.8.8/lnurlp",
+        "ftp://pay.example.com/lnurlp",
+        "lnurlw://pay.example.com/lnurlp",
+        "https://user:pass@pay.example.com/lnurlp",
+        "https://localhost:x@evil.example.com/lnurlp",
+        "http://user@localhost:5000/lnurlp",
+        "not a url",
+    ] {
+        assert!(check_lnurl_url(url).is_err(), "{url}");
+    }
+}
+
+#[test]
+fn test_check_lnurl_url_error_does_not_echo_the_url() {
+    let error = check_lnurl_url("http://pay.example.com/w?k1=SECRETK1").unwrap_err();
+    assert!(!error.contains("SECRET"), "{error}");
+}
+
+#[tokio::test]
+async fn test_fetch_json_refuses_public_http_before_sending() {
+    // A bech32 LNURL can decode to any URL. `.invalid` never resolves, so an
+    // error naming https:// proves the request was never attempted.
+    let error = fetch_json("http://pay.invalid/lnurlp?k1=SECRETK1")
+        .await
+        .expect_err("public plain http is refused");
+    let message = error.to_string();
+    assert!(message.contains("https://"), "{message}");
+    assert!(!message.contains("SECRET"), "{message}");
+}
+
+#[tokio::test]
+async fn test_fetch_withdraw_params_refuses_public_http_before_sending() {
+    let error = fetch_withdraw_params("http://pay.invalid/boltcard?p=SECRETP0000")
+        .await
+        .expect_err("public plain http is refused");
+    let message = format!("{error:#}");
+    assert!(message.contains("https://"), "{message}");
+    assert!(!message.contains("SECRET"), "{message}");
+}
+
+#[tokio::test]
+async fn test_fetch_withdraw_params_converts_an_lnurlw_uri() {
+    // Deep links pass the raw URI. A local host becomes plain http://, so the
+    // request is attempted (port 1 refuses it) rather than refused for its
+    // scheme.
+    let error = fetch_withdraw_params("lnurlw://127.0.0.1:1/boltcard?p=SECRETP0000")
+        .await
+        .expect_err("nothing listens on port 1");
+    let message = format!("{error:#}");
+    assert!(message.contains("LNURLw request failed"), "{message}");
+    assert!(!message.contains("SECRET"), "{message}");
+}
+
+/// Serve one plain-HTTP request on loopback, answering with a redirect to
+/// `location`. Returns the URL to request.
+fn serve_one_redirect(location: &'static str) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("bound address").port();
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut request = [0u8; 1024];
+        let _ = stream.read(&mut request);
+        let response = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let _ = stream.write_all(response.as_bytes());
+    });
+    format!("http://127.0.0.1:{port}/start")
+}
+
+#[tokio::test]
+async fn test_lnurl_client_refuses_a_redirect_to_public_http() {
+    // The first hop is plain HTTP on loopback, which is allowed, so no TLS
+    // server is needed. `.invalid` never resolves, so the refusal happens
+    // before any connection to the redirect target.
+    let url = serve_one_redirect("http://pay.invalid/next?k1=SECRETK1");
+
+    let error = lnurl_http_client()
+        .get(&url)
+        .send()
+        .await
+        .expect_err("the redirect to public http:// is refused");
+
+    assert!(error.is_redirect(), "{error:?}");
+    let message = redact_request_error(&url, error);
+    assert!(message.contains("LNURL must use https://"), "{message}");
+    assert!(!message.contains("SECRET"), "{message}");
+}
+
+#[tokio::test]
+async fn test_lnurl_client_refuses_a_redirect_with_credentials() {
+    let url = serve_one_redirect("https://localhost:x@evil.example.com/next");
+
+    let error = lnurl_http_client()
+        .get(&url)
+        .send()
+        .await
+        .expect_err("the redirect carrying credentials is refused");
+
+    assert!(error.is_redirect(), "{error:?}");
+    let message = redact_request_error(&url, error);
+    assert!(
+        message.contains("must not contain credentials"),
+        "{message}"
+    );
 }

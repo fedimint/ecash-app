@@ -139,50 +139,29 @@ void main() {
     });
 
     group('lnurlw: scheme (LUD-17)', () {
-      test('normal host uses https', () {
-        final uri = Uri.parse('lnurlw://pay.example.com/withdraw?k1=abc123');
-        final result = parseDeepLinkUri(uri);
+      test('passes the lnurlw URI on unchanged', () {
+        // Rust decides http vs https when it converts and fetches it.
+        for (final link in [
+          'lnurlw://pay.example.com/withdraw?k1=abc123',
+          'lnurlw://localhost:8080/withdraw?k1=abc',
+          'lnurlw://192.168.1.10:5000/path?k1=abc',
+          'lnurlw://abc.onion/withdraw?k1=abc',
+        ]) {
+          final result = parseDeepLinkUri(Uri.parse(link));
 
-        expect(result, isNotNull);
-        expect(result!.type, DeepLinkType.lnurlWithdraw);
-        expect(result.data, 'https://pay.example.com/withdraw?k1=abc123');
+          expect(result, isNotNull, reason: link);
+          expect(result!.type, DeepLinkType.lnurlWithdraw, reason: link);
+          expect(result.data, link);
+        }
       });
 
-      test('localhost uses http', () {
-        final uri = Uri.parse('lnurlw://localhost:8080/withdraw?k1=abc');
-        final result = parseDeepLinkUri(uri);
-
-        expect(result, isNotNull);
-        expect(result!.type, DeepLinkType.lnurlWithdraw);
-        expect(result.data, startsWith('http://'));
-        expect(result.data, isNot(startsWith('https://')));
-      });
-
-      test('127.0.0.1 uses http', () {
-        final uri = Uri.parse('lnurlw://127.0.0.1:9000/path?k1=abc');
-        final result = parseDeepLinkUri(uri);
-
-        expect(result, isNotNull);
-        expect(result!.type, DeepLinkType.lnurlWithdraw);
-        expect(result.data, startsWith('http://'));
-      });
-
-      test('10.0.2.2 (Android emulator host) uses http', () {
-        final uri = Uri.parse('lnurlw://10.0.2.2:9000/path?k1=abc');
-        final result = parseDeepLinkUri(uri);
-
-        expect(result, isNotNull);
-        expect(result!.type, DeepLinkType.lnurlWithdraw);
-        expect(result.data, startsWith('http://'));
-      });
-
-      test('.onion host uses http', () {
-        final uri = Uri.parse('lnurlw://abc.onion/withdraw?k1=abc');
-        final result = parseDeepLinkUri(uri);
-
-        expect(result, isNotNull);
-        expect(result!.type, DeepLinkType.lnurlWithdraw);
-        expect(result.data, startsWith('http://'));
+      test('rejects a link carrying credentials', () {
+        for (final link in [
+          'lnurlw://localhost:x@evil.example.com/withdraw?k1=abc',
+          'lnurlw://user@pay.example.com/withdraw?k1=abc',
+        ]) {
+          expect(parseDeepLinkUri(Uri.parse(link)), isNull, reason: link);
+        }
       });
 
       test('preserves path and query params', () {
@@ -208,6 +187,13 @@ void main() {
     });
 
     group('lnurlWithdrawHost', () {
+      test('returns the host of an lnurlw URI', () {
+        expect(
+          lnurlWithdrawHost('lnurlw://pay.example.com/withdraw?k1=abc'),
+          'pay.example.com',
+        );
+      });
+
       test('returns the host the request would reach', () {
         expect(
           lnurlWithdrawHost('https://pay.example.com/withdraw?k1=abc'),

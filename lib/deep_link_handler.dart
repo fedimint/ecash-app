@@ -65,28 +65,21 @@ DeepLinkData? parseDeepLinkUri(Uri uri) {
       return DeepLinkData(type: DeepLinkType.lnurl, data: data);
     }
   } else if (scheme == 'lnurlw') {
-    // LUD-17: lnurlw://host/path?k1=... → https://host/path?k1=...
-    // Boltcards use this raw scheme because k1 is generated fresh per NFC scan
-    // and cannot be wrapped in a static bech32 LNURL string.
-    // .onion and localhost use plain http; all other hosts use https.
+    // LUD-17: Boltcards use this raw scheme because k1 is generated fresh per
+    // NFC scan and cannot be wrapped in a static bech32 LNURL string. Passed on
+    // unchanged: Rust converts it (`withdraw_uri_to_http`) and is the only
+    // place that decides which hosts may use plain http.
     //
     // The host here is entirely attacker-chosen: any app or web page can fire
     // this scheme, and acting on it means issuing a request to whatever host it
     // names. Reject anything that isn't a syntactically usable host so the
     // caller is never handed a URL it cannot show the user, and see
     // `lnurlWithdrawHost` for the confirmation that gates the request itself.
-    if (uri.host.isEmpty) {
+    // `user@` credentials only serve to disguise the real host.
+    if (uri.host.isEmpty || uri.userInfo.isNotEmpty) {
       return null;
     }
-    const localHosts = {'localhost', '127.0.0.1', '10.0.2.2'};
-    final targetScheme =
-        (uri.host.endsWith('.onion') || localHosts.contains(uri.host))
-            ? 'http'
-            : 'https';
-    final httpsUrl = uri.replace(scheme: targetScheme).toString();
-    if (httpsUrl.isNotEmpty) {
-      return DeepLinkData(type: DeepLinkType.lnurlWithdraw, data: httpsUrl);
-    }
+    return DeepLinkData(type: DeepLinkType.lnurlWithdraw, data: uri.toString());
   } else if (scheme == 'bitcoin') {
     // bitcoin:bc1q...?amount=0.001 -> extract address and query params
     // The Rust parser handles the full BIP21 URI, so we pass the whole thing
