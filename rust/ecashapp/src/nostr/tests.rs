@@ -1,10 +1,10 @@
 use super::{
-    check_nwc_budget, check_nwc_payment_limit, check_relay_url, is_local_or_onion_host,
-    record_nwc_spend, unparseable_request_error, window_state, NostrClient, NostrProfile,
-    NostrWalletConnectV2Config, NwcError, NwcErrorCode, NwcSpendWindow, PublicFederation,
-    Timestamp, WalletConnectErrorResponse, WalletConnectRequest, WalletConnectResponse,
-    NWC_BUDGET_WINDOW, NWC_DEFAULT_DAILY_BUDGET_MSATS, NWC_DEFAULT_MAX_PAYMENT_MSATS,
-    NWC_SUPPORTED_METHODS,
+    check_nwc_budget, check_nwc_payment_limit, check_relay_url, check_request_freshness,
+    is_local_or_onion_host, record_nwc_spend, unparseable_request_error, window_state, NostrClient,
+    NostrProfile, NostrWalletConnectV2Config, NwcError, NwcErrorCode, NwcSpendWindow,
+    PublicFederation, StaleNwcRequest, Timestamp, WalletConnectErrorResponse, WalletConnectRequest,
+    WalletConnectResponse, NWC_BUDGET_WINDOW, NWC_DEFAULT_DAILY_BUDGET_MSATS,
+    NWC_DEFAULT_MAX_PAYMENT_MSATS, NWC_REQUEST_MAX_AGE, NWC_SUPPORTED_METHODS,
 };
 use bitcoin::Network;
 use fedimint_bip39::Mnemonic;
@@ -1168,4 +1168,143 @@ fn test_local_or_onion_host_matches_the_relay_rule() {
     ] {
         assert!(!is_local_or_onion_host(host), "{host}");
     }
+}
+
+/// A wallet-connect request signed by the paired client, stamped `created_at`.
+fn request_event(
+    created_at: nostr_sdk::prelude::Timestamp,
+    expiration: Option<nostr_sdk::prelude::Timestamp>,
+) -> nostr_sdk::prelude::Event {
+    let mut builder = nostr_sdk::prelude::EventBuilder::new(
+        nostr_sdk::prelude::Kind::WalletConnectRequest,
+        "encrypted",
+    )
+    .custom_created_at(created_at);
+    if let Some(expiration) = expiration {
+        builder = builder.tag(nostr_sdk::prelude::Tag::expiration(expiration));
+    }
+    builder
+        .finalize(&keys_from(&CLIENT_SECRET_BYTES))
+        .expect("signing with a valid key")
+}
+
+const NOW: nostr_sdk::prelude::Timestamp = nostr_sdk::prelude::Timestamp::from_secs(1_800_000_000);
+/// A listener that has been up for an hour, so only the age rules apply.
+const LONG_RUNNING: nostr_sdk::prelude::Timestamp =
+    nostr_sdk::prelude::Timestamp::from_secs(1_800_000_000 - 3_600);
+
+#[test]
+fn test_fresh_request_is_accepted() {
+    assert_eq!(
+        check_request_freshness(&request_event(NOW, None), NOW, LONG_RUNNING),
+        Ok(())
+    );
+}
+
+#[test]
+fn test_request_at_the_age_limit_is_accepted() {
+    let event = request_event(NOW - NWC_REQUEST_MAX_AGE, None);
+    assert_eq!(check_request_freshness(&event, NOW, LONG_RUNNING), Ok(()));
+}
+
+#[test]
+fn test_request_past_the_age_limit_is_dropped() {
+    // The replay this guards against: a pay_invoice refused hours ago (over
+    // budget, offline) and redelivered after a listener restart.
+    let event = request_event(NOW - NWC_REQUEST_MAX_AGE - 1, None);
+    assert_eq!(
+        check_request_freshness(&event, NOW, LONG_RUNNING),
+        Err(StaleNwcRequest::TooOld)
+    );
+    let day_old = request_event(NOW - 86_400, None);
+    assert_eq!(
+        check_request_freshness(&day_old, NOW, LONG_RUNNING),
+        Err(StaleNwcRequest::TooOld)
+    );
+}
+
+#[test]
+fn test_slightly_future_request_is_accepted() {
+    // Ordinary clock skew between the client and this device.
+    let event = request_event(NOW + 30, None);
+    assert_eq!(check_request_freshness(&event, NOW, LONG_RUNNING), Ok(()));
+}
+
+#[test]
+fn test_far_future_request_is_dropped() {
+    // Would otherwise stay "fresh" across every restart until its timestamp.
+    let event = request_event(NOW + NWC_REQUEST_MAX_AGE + 1, None);
+    assert_eq!(
+        check_request_freshness(&event, NOW, LONG_RUNNING),
+        Err(StaleNwcRequest::FromTheFuture)
+    );
+}
+
+#[test]
+fn test_expired_request_is_dropped_even_when_recent() {
+    // NIP-40: the client said not to act on this after `expiration`, which
+    // can be tighter than our own age limit.
+    let event = request_event(NOW - 10, Some(NOW - 1));
+    assert_eq!(
+        check_request_freshness(&event, NOW, LONG_RUNNING),
+        Err(StaleNwcRequest::Expired)
+    );
+}
+
+#[test]
+fn test_unexpired_request_is_accepted() {
+    let event = request_event(NOW - 10, Some(NOW + 60));
+    assert_eq!(check_request_freshness(&event, NOW, LONG_RUNNING), Ok(()));
+}
+
+#[test]
+fn test_request_signed_before_the_listener_started_is_dropped() {
+    // The replay this guards against: the previous listener handled (or
+    // refused) this request seconds ago, the listener restarted with an empty
+    // seen-events cache, and a relay sent it again. It is well inside the age
+    // limit, so only the restart time can tell it apart.
+    let started_at = NOW - 10;
+    let event = request_event(started_at - 1, None);
+    assert_eq!(
+        check_request_freshness(&event, NOW, started_at),
+        Err(StaleNwcRequest::BeforeListenerStarted)
+    );
+}
+
+#[test]
+fn test_request_signed_after_the_listener_started_is_accepted() {
+    let started_at = NOW - 10;
+    for created_at in [started_at, started_at + 1, NOW] {
+        let event = request_event(created_at, None);
+        assert_eq!(
+            check_request_freshness(&event, NOW, started_at),
+            Ok(()),
+            "created_at {created_at}"
+        );
+    }
+}
+
+#[test]
+fn test_response_is_addressed_to_the_paired_client() {
+    // NIP-47 clients find replies by their own pubkey in the `p` tag. Tagging
+    // the wallet's key instead left them timing out on requests the wallet had
+    // already carried out, including payments.
+    let service_keys = keys_from(&SERVICE_SECRET_BYTES);
+    let client_pubkey = keys_from(&CLIENT_SECRET_BYTES).public_key();
+    let request = request_event(NOW, None);
+
+    let event = NostrClient::response_event(
+        &WalletConnectResponse::GetBalance { balance: 1_000 },
+        &service_keys,
+        &client_pubkey,
+        request.id,
+    )
+    .expect("valid keys and response");
+
+    assert_eq!(event.pubkey, service_keys.public_key());
+    assert_eq!(
+        event.tags.public_keys().collect::<Vec<_>>(),
+        vec![client_pubkey]
+    );
+    assert_eq!(event.tags.event_ids().collect::<Vec<_>>(), vec![request.id]);
 }
