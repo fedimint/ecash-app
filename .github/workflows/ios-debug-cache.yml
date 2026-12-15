@@ -1,0 +1,34 @@
+name: iOS Debug Cache
+
+# Writes the debug Rust cache that pull requests restore in ios-build.yml, which
+# builds release on master and so never writes it. See the cache comment in
+# .github/actions/android-build/action.yml.
+on:
+  workflow_dispatch:
+  # Only runs when something in the cache key changes.
+  push:
+    branches:
+      - master
+    paths:
+      - 'rust/ecashapp/Cargo.lock'
+      - 'rust/ecashapp/Cargo.toml'
+      - 'rust-toolchain.toml'
+      - 'scripts/build-rust-ios.sh'
+      - '.github/workflows/ios-debug-cache.yml'
+      - '.github/actions/ios-build/**'
+  # Actions caches expire after 7 days without use. Twice a week keeps them alive.
+  schedule:
+    - cron: '47 6 * * 1,4'
+
+concurrency:
+  group: ios-debug-cache-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ios-build
+        with:
+          mode: debug

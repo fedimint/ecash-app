@@ -104,6 +104,11 @@ runs:
         toolchain: ${{ steps.rust-version.outputs.version }}
         targets: aarch64-apple-ios
 
+    - name: Drop debug info from the debug Rust profile
+      shell: bash
+      # Shrinks the cache. Exported before the cache step so it is in the key.
+      run: echo "CARGO_PROFILE_RELEASE_DEV_DEBUG=0" >> "$GITHUB_ENV"
+
     # Same reasoning as the Android action: `workspaces` must name the crate
     # directory because there is no workspace at the repo root, and
     # scripts/build-rust-ios.sh passes --target-dir rust/ecashapp/target
@@ -116,31 +121,21 @@ runs:
     # most was therefore always cold. shared-key drops that segment, so the tag
     # job restores what master saved.
     #
-    # Every ref saves, deliberately. Actions cache scoping means only entries
-    # written on the default branch are visible to all pull requests, and master
-    # builds release, so restricting saves to master left every pull request
-    # cold: the debug key had no writer. Letting pull requests write their own
-    # makes the push / fix / push loop warm from the second push onward, which
-    # is the loop that actually happens. A pull request's first push is still
-    # cold and cannot be fixed here — that would take a debug build on master,
-    # i.e. a second 10x-billed macOS job per merge.
+    # Only master saves; pull requests read. See android-build/action.yml for
+    # why. ios-debug-cache.yml writes the debug key on master, and ios-build.yml
+    # the release key.
     #
-    # The cost is cache budget: an iOS entry runs 1-2.5 GB against a 10 GB
-    # repo-wide limit already shared with checks.yml, both android-build keys
-    # and macos-release. Eviction is least-recently-used, so several concurrent
-    # iOS pull requests will start displacing other workflows' entries. That is
-    # the knob to turn back if Android or checks start rebuilding from scratch.
-    #
-    # cache-on-failure because the loop above depends on it: rust-cache skips
-    # saving on a failed job by default, and a run that compiled all of Rust and
-    # then died in flutter/xcodebuild is precisely the run whose target
-    # directory is worth keeping.
+    # cache-on-failure because rust-cache skips saving on a failed job by
+    # default, and a run that compiled all of Rust and then died in
+    # flutter/xcodebuild is precisely the run whose target directory is worth
+    # keeping.
     - name: Cache Rust build
       uses: Swatinem/rust-cache@v2
       with:
         workspaces: rust/ecashapp
         shared-key: ios-${{ inputs.mode }}
         cache-on-failure: true
+        save-if: ${{ github.ref == 'refs/heads/master' }}
 
     - name: Cache Flutter pub
       uses: actions/cache@v4

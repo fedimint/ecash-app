@@ -39,8 +39,9 @@ jobs:
       # Use ThinLTO for master's release verification build (cuts the ~22m fat
       # LTO link down to a few minutes while still testing Release.xcconfig and
       # FFI symbol exports). Shipping v* tags in ios-release.yml keep fat LTO
-      # and still restore master's compiled dependency cache.
-      CARGO_PROFILE_RELEASE_LTO: thin
+      # and still restore master's cache, because build-rust-ios.sh applies this
+      # to the final crate only. No effect on the debug build.
+      THIN_LTO: 1
     steps:
       - uses: actions/checkout@v4
 
