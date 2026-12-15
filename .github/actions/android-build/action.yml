@@ -55,12 +55,9 @@ runs:
         distribution: temurin
         java-version: "17"
 
-    # Caches Gradle wrapper, downloaded jars, and build cache entries across
-    # runs; read-only on PRs so branches don't bloat the 10 GB repo cache limit.
-    - name: Set up Gradle
-      uses: gradle/actions/setup-gradle@v4
-      with:
-        cache-read-only: ${{ github.ref != 'refs/heads/master' }}
+    # Gradle is deliberately not cached. setup-gradle saved ~3.8 GB for a debug
+    # build, and more for release, to cut about 3.5 minutes. That does not fit
+    # in the 10 GB repo-wide limit next to the Rust caches, which save more.
 
     - name: Read Flutter version
       id: flutter-version
@@ -224,7 +221,7 @@ runs:
       shell: bash
       env:
         # Signed builds run APK and AAB back-to-back; keeping the Gradle daemon
-        # alive avoids a cold JVM startup for the AAB (setup-gradle stops it).
+        # alive avoids a cold JVM startup for the AAB.
         GRADLE_OPTS: ${{ inputs.with-signing == 'true' && '-Dorg.gradle.daemon=true' || '' }}
       run: flutter build apk --${{ inputs.mode }}
 
