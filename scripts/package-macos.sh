@@ -30,8 +30,12 @@ if otool -L "$DYLIB" | grep -q '/nix/store/'; then
 fi
 
 # Xcode's "Embed Rust Library" build phase reads target/release/libecashapp.dylib.
+# Unlink it first: Cargo may have hardlinked it to its cached copy in
+# release/deps, and writing through that link would make a later `release` build
+# report Fresh and ship this library instead.
 if [ "$PROFILE" != "release" ]; then
   mkdir -p rust/ecashapp/target/release
+  rm -f rust/ecashapp/target/release/libecashapp.dylib
   cp "$DYLIB" rust/ecashapp/target/release/libecashapp.dylib
 fi
 
