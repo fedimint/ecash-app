@@ -131,10 +131,15 @@ Future<void> startNwcServiceIfPaired(
     if (!await Permission.notification.status.isGranted) return;
 
     // Only lists pairings whose federation is currently joined, so this is
-    // empty unless the federation just joined really does have one.
+    // empty unless the federation just joined really does have one. Match on
+    // the federation id, which is unique, rather than the display name, which
+    // the federation chooses and two federations can share.
     final configs = await getNwcConnectionInfo();
     final paired = configs.any(
-      (config) => config.$1.federationName == federation.federationName,
+      (config) => federationIdsMatch(
+        a: config.$1.federationId,
+        b: federation.federationId,
+      ),
     );
     if (!paired) return;
 
@@ -396,18 +401,16 @@ class _NostrWalletConnectState extends State<NostrWalletConnect> {
     // Only one config should exist (single federation mode)
     if (widget.federations.isNotEmpty && currentConfigs.isNotEmpty) {
       final config = currentConfigs.first;
-      final matchingFed =
-          widget.federations
-              .where(
-                (element) =>
-                    element.$1.federationName == config.$1.federationName,
-              )
-              .toList();
-
-      if (matchingFed.isNotEmpty) {
-        connectedFed = matchingFed.first.$1;
-        connectedRelay = config.$2.relay;
-        connectedNwc = config.$2;
+      for (final element in widget.federations) {
+        if (federationIdsMatch(
+          a: element.$1.federationId,
+          b: config.$1.federationId,
+        )) {
+          connectedFed = element.$1;
+          connectedRelay = config.$2.relay;
+          connectedNwc = config.$2;
+          break;
+        }
       }
     }
 
@@ -506,10 +509,14 @@ class _NostrWalletConnectState extends State<NostrWalletConnect> {
   Widget _buildSelectionForm() {
     final feds = widget.federations.map((e) => e.$1);
     final isConnected = _connectedFederation != null;
+    final selectedFed = _selectedFederation;
     final isSelectedFederationConnected =
         isConnected &&
-        _connectedFederation!.federationName ==
-            _selectedFederation?.federationName;
+        selectedFed != null &&
+        federationIdsMatch(
+          a: _connectedFederation!.federationId,
+          b: selectedFed.federationId,
+        );
 
     return Column(
       children: [
@@ -534,8 +541,13 @@ class _NostrWalletConnectState extends State<NostrWalletConnect> {
                     setState(() {
                       _selectedFederation = value;
                       // Clear NWC info if selecting a different federation than what's connected
-                      if (_connectedFederation?.federationName !=
-                          value?.federationName) {
+                      final connectedFed = _connectedFederation;
+                      if (connectedFed == null ||
+                          value == null ||
+                          !federationIdsMatch(
+                            a: connectedFed.federationId,
+                            b: value.federationId,
+                          )) {
                         _nwc = null;
                       }
                     });

@@ -138,10 +138,12 @@ class _FederationInfoScreenState extends State<FederationInfoScreen> {
       final fed = _fed;
       if (fed == null || !mounted) return;
 
-      final federationIdStr = await federationIdToString(
-        federationId: fed.federationId,
-      );
-      if (event.field0 != federationIdStr || !mounted) return;
+      final eventFedId = event.field0;
+      if (eventFedId == null ||
+          !federationIdsMatch(a: eventFedId, b: fed.federationId) ||
+          !mounted) {
+        return;
+      }
 
       try {
         final meta = await getFederationMeta(federationId: fed.federationId);

@@ -1262,7 +1262,7 @@ as List<String>,
 /// @nodoc
 mixin _$MultimintEvent {
 
- Object get field0;
+ Object? get field0;
 
 
 
@@ -1493,10 +1493,10 @@ as String,
 
 
 class MultimintEvent_RecoveryDone extends MultimintEvent {
-  const MultimintEvent_RecoveryDone(this.field0): super._();
+  const MultimintEvent_RecoveryDone([this.field0]): super._();
   
 
-@override final  String field0;
+@override final  FederationId? field0;
 
 /// Create a copy of MultimintEvent
 /// with the given fields replaced by the non-null parameter values.
@@ -1528,7 +1528,7 @@ abstract mixin class $MultimintEvent_RecoveryDoneCopyWith<$Res> implements $Mult
   factory $MultimintEvent_RecoveryDoneCopyWith(MultimintEvent_RecoveryDone value, $Res Function(MultimintEvent_RecoveryDone) _then) = _$MultimintEvent_RecoveryDoneCopyWithImpl;
 @useResult
 $Res call({
- String field0
+ FederationId? field0
 });
 
 
@@ -1545,10 +1545,10 @@ class _$MultimintEvent_RecoveryDoneCopyWithImpl<$Res>
 
 /// Create a copy of MultimintEvent
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? field0 = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? field0 = freezed,}) {
   return _then(MultimintEvent_RecoveryDone(
-null == field0 ? _self.field0 : field0 // ignore: cast_nullable_to_non_nullable
-as String,
+freezed == field0 ? _self.field0 : field0 // ignore: cast_nullable_to_non_nullable
+as FederationId?,
   ));
 }
 
@@ -1562,7 +1562,7 @@ class MultimintEvent_RecoveryProgress extends MultimintEvent {
   const MultimintEvent_RecoveryProgress(this.field0, this.field1, this.field2, this.field3): super._();
   
 
-@override final  String field0;
+@override final  FederationId? field0;
  final  RecoveryModule field1;
  final  int field2;
  final  int field3;
@@ -1597,7 +1597,7 @@ abstract mixin class $MultimintEvent_RecoveryProgressCopyWith<$Res> implements $
   factory $MultimintEvent_RecoveryProgressCopyWith(MultimintEvent_RecoveryProgress value, $Res Function(MultimintEvent_RecoveryProgress) _then) = _$MultimintEvent_RecoveryProgressCopyWithImpl;
 @useResult
 $Res call({
- String field0, RecoveryModule field1, int field2, int field3
+ FederationId? field0, RecoveryModule field1, int field2, int field3
 });
 
 
@@ -1614,10 +1614,10 @@ class _$MultimintEvent_RecoveryProgressCopyWithImpl<$Res>
 
 /// Create a copy of MultimintEvent
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? field0 = null,Object? field1 = null,Object? field2 = null,Object? field3 = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? field0 = freezed,Object? field1 = null,Object? field2 = null,Object? field3 = null,}) {
   return _then(MultimintEvent_RecoveryProgress(
-null == field0 ? _self.field0 : field0 // ignore: cast_nullable_to_non_nullable
-as String,null == field1 ? _self.field1 : field1 // ignore: cast_nullable_to_non_nullable
+freezed == field0 ? _self.field0 : field0 // ignore: cast_nullable_to_non_nullable
+as FederationId?,null == field1 ? _self.field1 : field1 // ignore: cast_nullable_to_non_nullable
 as RecoveryModule,null == field2 ? _self.field2 : field2 // ignore: cast_nullable_to_non_nullable
 as int,null == field3 ? _self.field3 : field3 // ignore: cast_nullable_to_non_nullable
 as int,
@@ -2051,10 +2051,10 @@ as String,
 
 
 class MultimintEvent_MetaUpdated extends MultimintEvent {
-  const MultimintEvent_MetaUpdated(this.field0): super._();
+  const MultimintEvent_MetaUpdated([this.field0]): super._();
   
 
-@override final  String field0;
+@override final  FederationId? field0;
 
 /// Create a copy of MultimintEvent
 /// with the given fields replaced by the non-null parameter values.
@@ -2086,7 +2086,7 @@ abstract mixin class $MultimintEvent_MetaUpdatedCopyWith<$Res> implements $Multi
   factory $MultimintEvent_MetaUpdatedCopyWith(MultimintEvent_MetaUpdated value, $Res Function(MultimintEvent_MetaUpdated) _then) = _$MultimintEvent_MetaUpdatedCopyWithImpl;
 @useResult
 $Res call({
- String field0
+ FederationId? field0
 });
 
 
@@ -2103,10 +2103,10 @@ class _$MultimintEvent_MetaUpdatedCopyWithImpl<$Res>
 
 /// Create a copy of MultimintEvent
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? field0 = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? field0 = freezed,}) {
   return _then(MultimintEvent_MetaUpdated(
-null == field0 ? _self.field0 : field0 // ignore: cast_nullable_to_non_nullable
-as String,
+freezed == field0 ? _self.field0 : field0 // ignore: cast_nullable_to_non_nullable
+as FederationId?,
   ));
 }
 

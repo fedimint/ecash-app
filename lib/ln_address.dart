@@ -17,9 +17,9 @@ class LightningAddressScreen extends StatefulWidget {
   final void Function(FederationSelector fed, bool recovering)
   onLnAddressChanged;
 
-  /// Federation to open on, as its id string, when the caller has one in
-  /// mind. Otherwise the first federation with an address is selected.
-  final String? initialFederationId;
+  /// Federation to open on, when the caller has one in mind. Otherwise the
+  /// first federation with an address is selected.
+  final FederationId? initialFederationId;
 
   const LightningAddressScreen({
     super.key,
@@ -149,8 +149,7 @@ class _LightningAddressScreenState extends State<LightningAddressScreen> {
     if (wanted != null) {
       for (final (fed, recovering) in widget.federations) {
         if (recovering || _userPickedFederation) continue;
-        final id = await federationIdToString(federationId: fed.federationId);
-        if (id == wanted) {
+        if (federationIdsMatch(a: fed.federationId, b: wanted)) {
           await _onFederationSet(fed);
           return;
         }

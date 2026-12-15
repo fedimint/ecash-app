@@ -141,38 +141,23 @@ class _DashboardState extends State<Dashboard> {
     });
 
     events = subscribeMultimintEvents().asBroadcastStream();
-    _subscription = events.listen((event) async {
+    _subscription = events.listen((event) {
+      // The events carry the federation id as an opaque handle, so match it to
+      // this dashboard's federation by value rather than by string form.
+      bool isThisFederation(FederationId? id) =>
+          id != null && federationIdsMatch(a: id, b: widget.fed.federationId);
+
       if (event is MultimintEvent_Lightning) {
         final ln = event.field0.$2;
-        if (ln is LightningEventKind_InvoicePaid) {
-          final federationIdString = await federationIdToString(
-            federationId: event.field0.$1,
-          );
-          final selectorIdString = await federationIdToString(
-            federationId: widget.fed.federationId,
-          );
-          if (federationIdString == selectorIdString) {
-            _loadBalance();
-            _loadRecentTransactions();
-          }
-        } else if (ln is LightningEventKind_PaymentSent) {
-          final federationIdString = await federationIdToString(
-            federationId: event.field0.$1,
-          );
-          final selectorIdString = await federationIdToString(
-            federationId: widget.fed.federationId,
-          );
-          if (federationIdString == selectorIdString) {
+        if (ln is LightningEventKind_InvoicePaid ||
+            ln is LightningEventKind_PaymentSent) {
+          if (isThisFederation(event.field0.$1)) {
             _loadBalance();
             _loadRecentTransactions();
           }
         }
       } else if (event is MultimintEvent_RecoveryDone) {
-        final recoveredFedId = event.field0;
-        final currFederationId = await federationIdToString(
-          federationId: widget.fed.federationId,
-        );
-        if (currFederationId == recoveredFedId) {
+        if (isThisFederation(event.field0)) {
           if (!mounted) return;
           setState(() => recovering = false);
           _loadBalance();
@@ -180,21 +165,12 @@ class _DashboardState extends State<Dashboard> {
           _loadRecentTransactions();
         }
       } else if (event is MultimintEvent_Ecash) {
-        final federationIdString = await federationIdToString(
-          federationId: event.field0.$1,
-        );
-        final selectorIdString = await federationIdToString(
-          federationId: widget.fed.federationId,
-        );
-        if (federationIdString == selectorIdString) {
+        if (isThisFederation(event.field0.$1)) {
           _loadBalance();
           _loadRecentTransactions();
         }
       } else if (event is MultimintEvent_MetaUpdated) {
-        final selectorIdString = await federationIdToString(
-          federationId: widget.fed.federationId,
-        );
-        if (event.field0 == selectorIdString) {
+        if (isThisFederation(event.field0)) {
           _loadFederationMeta();
         }
       }
@@ -374,9 +350,6 @@ class _DashboardState extends State<Dashboard> {
   /// then, so no app-level refresh is needed here.
   Future<void> _openLightningAddressScreen() async {
     final feds = await federations();
-    final federationId = await federationIdToString(
-      federationId: widget.fed.federationId,
-    );
     if (!mounted) return;
     await Navigator.push(
       context,
@@ -384,7 +357,7 @@ class _DashboardState extends State<Dashboard> {
         builder:
             (_) => LightningAddressScreen(
               federations: feds,
-              initialFederationId: federationId,
+              initialFederationId: widget.fed.federationId,
               onLnAddressChanged: (_, _) {},
             ),
       ),

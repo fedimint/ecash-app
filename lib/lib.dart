@@ -14,7 +14,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'lib.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `create_event_bus`, `create_nostr_client`, `error_to_flutter`, `get_database`, `get_db`, `get_multimint`, `get_nostr_client`, `get_pin_manager`, `get_recovery_relays`, `info_to_flutter`, `nwc_limit_msats`, `parse_ecash`, `payment_error_to_flutter`, `verify_current_pin`, `write_nwc_limits`
+// These functions are ignored because they are not marked as `pub`: `create_event_bus`, `create_nostr_client`, `error_to_flutter`, `get_database`, `get_db`, `get_multimint`, `get_nostr_client`, `get_pin_manager`, `get_recovery_relays`, `info_to_flutter`, `nwc_limit_msats`, `parse_ecash`, `payment_error_to_flutter`, `restrict_data_dir`, `verify_current_pin`, `write_nwc_limits`
 // These functions are ignored because they have generic arguments: `balance`, `federations`, `get_invoice_network`, `log_error`, `parse_ecash`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `MultimintParseContext`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_receiver_is_total_eq`, `clone`, `eq`, `fmt`
@@ -378,6 +378,16 @@ Stream<MultimintEvent> subscribeMultimintEvents() =>
 
 Future<String> federationIdToString({required FederationId federationId}) =>
     RustLib.instance.api.crateFederationIdToString(federationId: federationId);
+
+/// Whether two [`FederationId`]s name the same federation.
+///
+/// `FederationId` is opaque across the bridge, and the generated wrapper
+/// overrides neither `==` nor `hashCode`, so every FFI round trip yields a
+/// fresh handle that is never `==` to another one even for the same federation.
+/// Dart uses this to compare two ids by value without round-tripping through
+/// the string form.
+bool federationIdsMatch({required FederationId a, required FederationId b}) =>
+    RustLib.instance.api.crateFederationIdsMatch(a: a, b: b);
 
 Future<BigInt?> getBtcPrice() => RustLib.instance.api.crateGetBtcPrice();
 

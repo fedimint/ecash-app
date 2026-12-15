@@ -811,6 +811,18 @@ pub async fn federation_id_to_string(federation_id: FederationId) -> String {
     federation_id.to_string()
 }
 
+/// Whether two [`FederationId`]s name the same federation.
+///
+/// `FederationId` is opaque across the bridge, and the generated wrapper
+/// overrides neither `==` nor `hashCode`, so every FFI round trip yields a
+/// fresh handle that is never `==` to another one even for the same federation.
+/// Dart uses this to compare two ids by value without round-tripping through
+/// the string form.
+#[frb(sync)]
+pub fn federation_ids_match(a: &FederationId, b: &FederationId) -> bool {
+    a == b
+}
+
 #[frb]
 pub async fn get_btc_price() -> Option<u64> {
     let multimint = get_multimint();
@@ -892,9 +904,7 @@ pub async fn subscribe_recovery_progress(
 
     while let Some(evt) = stream.next().await {
         if let MultimintEvent::RecoveryProgress(evt_fed_id, evt_module, complete, total) = evt {
-            let event_federation_id =
-                FederationId::from_str(&evt_fed_id).expect("Could not parse FederationId");
-            if event_federation_id == federation_id && evt_module == recovery_module {
+            if evt_fed_id.as_ref() == Some(&federation_id) && evt_module == recovery_module {
                 if sink.add((complete, total)).is_err() {
                     break;
                 }
