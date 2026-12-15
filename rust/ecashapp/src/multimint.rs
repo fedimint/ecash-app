@@ -906,8 +906,8 @@ pub enum MultimintEvent {
     Deposit((FederationId, DepositEventKind)),
     Lightning((FederationId, LightningEventKind)),
     Log(LogLevel, String),
-    RecoveryDone(String),
-    RecoveryProgress(String, RecoveryModule, u32, u32),
+    RecoveryDone(Option<FederationId>),
+    RecoveryProgress(Option<FederationId>, RecoveryModule, u32, u32),
     Ecash((FederationId, u64)),
     NostrRecovery(String, u16, Option<FederationSelector>),
     NostrRelayStatus(String, RelayStatusKind),
@@ -915,10 +915,11 @@ pub enum MultimintEvent {
     ContactSync(ContactSyncEventKind),
     UpdateAvailable(String),
     /// A federation's cached meta changed (name, picture, welcome message or
-    /// guardians), so screens holding it should reload. Carries the federation
-    /// id as a string: a bare opaque type as an enum payload makes the bridge
-    /// generate the whole enum as opaque, breaking every other variant.
-    MetaUpdated(String),
+    /// guardians), so screens holding it should reload. The id is carried as an
+    /// opaque handle wrapped in `Option` (always `Some`) because a bare opaque
+    /// type as an enum payload makes the bridge generate the whole enum as
+    /// opaque, breaking every other variant.
+    MetaUpdated(Option<FederationId>),
     /// Structured payment-flow error. The Dart layer auto-surfaces these as
     /// localized error toasts (see `lib/app.dart` and `lib/error_helper.dart`).
     PaymentError((FederationId, EcashAppError)),
@@ -2587,7 +2588,7 @@ impl Multimint {
 
         if changed {
             get_event_bus()
-                .publish(MultimintEvent::MetaUpdated(federation_id.to_string()))
+                .publish(MultimintEvent::MetaUpdated(Some(federation_id)))
                 .await;
         }
 
@@ -3484,7 +3485,7 @@ impl Multimint {
         // running both `mint` and `mintv2` behind the same bar.
         get_event_bus()
             .publish(MultimintEvent::RecoveryProgress(
-                federation_id.to_string(),
+                Some(*federation_id),
                 recovery_module,
                 aggregated.complete,
                 aggregated.total,
@@ -3587,7 +3588,7 @@ impl Multimint {
         }
 
         get_event_bus()
-            .publish(MultimintEvent::RecoveryDone(federation_id.to_string()))
+            .publish(MultimintEvent::RecoveryDone(Some(federation_id)))
             .await;
 
         Ok(())

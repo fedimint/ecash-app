@@ -1323,10 +1323,10 @@ sealed class MultimintEvent with _$MultimintEvent {
   ) = MultimintEvent_Lightning;
   const factory MultimintEvent.log(LogLevel field0, String field1) =
       MultimintEvent_Log;
-  const factory MultimintEvent.recoveryDone(String field0) =
+  const factory MultimintEvent.recoveryDone([FederationId? field0]) =
       MultimintEvent_RecoveryDone;
   const factory MultimintEvent.recoveryProgress(
-    String field0,
+    FederationId? field0,
     RecoveryModule field1,
     int field2,
     int field3,
@@ -1350,10 +1350,11 @@ sealed class MultimintEvent with _$MultimintEvent {
       MultimintEvent_UpdateAvailable;
 
   /// A federation's cached meta changed (name, picture, welcome message or
-  /// guardians), so screens holding it should reload. Carries the federation
-  /// id as a string: a bare opaque type as an enum payload makes the bridge
-  /// generate the whole enum as opaque, breaking every other variant.
-  const factory MultimintEvent.metaUpdated(String field0) =
+  /// guardians), so screens holding it should reload. The id is carried as an
+  /// opaque handle wrapped in `Option` (always `Some`) because a bare opaque
+  /// type as an enum payload makes the bridge generate the whole enum as
+  /// opaque, breaking every other variant.
+  const factory MultimintEvent.metaUpdated([FederationId? field0]) =
       MultimintEvent_MetaUpdated;
 
   /// Structured payment-flow error. The Dart layer auto-surfaces these as

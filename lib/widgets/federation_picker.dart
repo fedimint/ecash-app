@@ -411,16 +411,13 @@ class _FederationGatewayPickerSheetState
     if (widget.gateways == null) _fetchGateways(-1, widget.selectedFed);
   }
 
-  Future<void> _resolveInitialIndex() async {
+  void _resolveInitialIndex() {
     try {
-      final selectedId = await federationIdToString(
-        federationId: widget.selectedFed.federationId,
-      );
       for (var i = 0; i < _items.length; i++) {
-        final id = await federationIdToString(
-          federationId: _items[i].selector.federationId,
-        );
-        if (id == selectedId) {
+        if (federationIdsMatch(
+          a: _items[i].selector.federationId,
+          b: widget.selectedFed.federationId,
+        )) {
           if (!mounted) return;
           setState(() {
             _initialIndex = i;

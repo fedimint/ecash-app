@@ -213,12 +213,14 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         final selected = _selectedFederation;
         if (selected == null) return;
 
-        // FederationId is an opaque bridge type, so two instances of the same
-        // id are never `==`. Match on the string form the event carries.
-        final selectedIdStr = await federationIdToString(
-          federationId: selected.federationId,
-        );
-        if (event.field0 != selectedIdStr || !mounted) return;
+        // The event carries the id as an opaque handle; compare it to the
+        // selected federation by value rather than by its string form.
+        final eventFedId = event.field0;
+        if (eventFedId == null ||
+            !federationIdsMatch(a: eventFedId, b: selected.federationId) ||
+            !mounted) {
+          return;
+        }
 
         try {
           final meta = await getFederationMeta(
@@ -265,18 +267,12 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
     final bitcoinDisplay = context.read<PreferencesProvider>().bitcoinDisplay;
     final amount = formatBalance(amountMsats, false, bitcoinDisplay);
-    final federationIdString = await federationIdToString(
-      federationId: federationId,
-    );
 
     FederationSelector? selector;
     bool? recovering;
 
     for (var sel in _feds) {
-      final idString = await federationIdToString(
-        federationId: sel.$1.federationId,
-      );
-      if (idString == federationIdString) {
+      if (federationIdsMatch(a: sel.$1.federationId, b: federationId)) {
         selector = sel.$1;
         recovering = sel.$2;
         break;
