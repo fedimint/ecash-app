@@ -3,8 +3,9 @@ use super::{
     is_local_or_onion_host, record_nwc_spend, unparseable_request_error, window_state, NostrClient,
     NostrProfile, NostrWalletConnectV2Config, NwcError, NwcErrorCode, NwcSpendWindow,
     PublicFederation, StaleNwcRequest, Timestamp, WalletConnectErrorResponse, WalletConnectRequest,
-    WalletConnectResponse, NWC_BUDGET_WINDOW, NWC_DEFAULT_DAILY_BUDGET_MSATS,
-    NWC_DEFAULT_MAX_PAYMENT_MSATS, NWC_REQUEST_MAX_AGE, NWC_SUPPORTED_METHODS,
+    WalletConnectResponse, FEDERATION_ANNOUNCEMENT_KIND, NWC_BUDGET_WINDOW,
+    NWC_DEFAULT_DAILY_BUDGET_MSATS, NWC_DEFAULT_MAX_PAYMENT_MSATS, NWC_REQUEST_MAX_AGE,
+    NWC_SUPPORTED_METHODS,
 };
 use bitcoin::Network;
 use fedimint_bip39::Mnemonic;
@@ -397,9 +398,6 @@ fn test_method_name_is_log_safe_for_pay_invoice() {
 }
 
 // ---- Federation announcements from relays --------------------------------
-
-/// Kind of the federation announcement event we listen for on relays.
-const FEDERATION_ANNOUNCEMENT_KIND: u16 = 38173;
 
 fn letter_tag(letter: char, value: &str) -> nostr_sdk::prelude::Tag {
     nostr_sdk::prelude::Tag::custom(letter.to_string(), [value])
@@ -860,6 +858,30 @@ fn test_public_federation_rejects_malformed_announcements_without_panicking() {
             "malformed announcement accepted: {description}"
         );
     }
+}
+
+#[test]
+fn test_public_federation_rejects_events_that_are_not_announcements() {
+    // A relay is free to ignore the subscription filter, so `try_from` has to
+    // check the kind itself. Otherwise any event carrying the announcement
+    // tags — a metadata or NWC event, say — parses as a federation.
+    let federation_id = FederationId::dummy();
+    let tags = vec![
+        nostr_sdk::prelude::Tag::identifier(federation_id.to_string()),
+        letter_tag('u', &invite_for(federation_id)),
+        letter_tag('n', "mainnet"),
+    ];
+    let wrong_kind =
+        nostr_sdk::prelude::EventBuilder::new(nostr_sdk::prelude::Kind::Metadata, "Wrong Fed")
+            .tags(tags.clone())
+            .finalize(&keys_from(&[0x33; 32]))
+            .expect("event signs");
+
+    assert!(PublicFederation::try_from(wrong_kind).is_err());
+
+    // The same tags under the announcement kind still parse, so the check
+    // rejects only the kind and not the payload.
+    assert!(PublicFederation::try_from(announcement(tags, "Wrong Fed")).is_ok());
 }
 
 // ---- Contact profiles from relays ----------------------------------------
