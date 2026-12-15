@@ -4773,15 +4773,33 @@ impl Multimint {
             .map(|config| format!("{}@{}", config.username, config.domain));
 
         let mut collected = Vec::new();
-        let mut next_key = timestamp.map(|timestamp| ChronologicalOperationLogKey {
-            creation_time: UNIX_EPOCH + Duration::from_millis(timestamp),
-            operation_id: OperationId(
-                operation_id
-                    .expect("Invalid operation")
-                    .try_into()
-                    .expect("Invalid operation"),
-            ),
-        });
+        // The cursor is the last row the UI handed back. A timestamp that
+        // overflows, or a cursor whose operation id is missing or the wrong
+        // length, would otherwise panic this read; degrade to an empty page
+        // instead of taking down the whole history screen.
+        let mut next_key = match timestamp {
+            None => None,
+            Some(timestamp) => {
+                let Some(creation_time) = UNIX_EPOCH.checked_add(Duration::from_millis(timestamp))
+                else {
+                    error_to_flutter(
+                        "Could not read transactions: cursor timestamp is out of range",
+                    )
+                    .await;
+                    return Vec::new();
+                };
+                let Some(operation_id) = operation_id.and_then(|id| <[u8; 32]>::try_from(id).ok())
+                else {
+                    error_to_flutter("Could not read transactions: malformed pagination cursor")
+                        .await;
+                    return Vec::new();
+                };
+                Some(ChronologicalOperationLogKey {
+                    creation_time,
+                    operation_id: OperationId(operation_id),
+                })
+            }
+        };
 
         while collected.len() < TRANSACTION_PAGE_SIZE {
             let page = client
@@ -4802,11 +4820,20 @@ impl Multimint {
                     continue;
                 }
 
-                let timestamp = key
-                    .creation_time
-                    .duration_since(UNIX_EPOCH)
-                    .expect("Cannot be before unix epoch")
-                    .as_millis() as u64;
+                // The operation's creation time comes from the database, so a
+                // value before the epoch is possible; skip the row rather than
+                // panicking the task the user is scrolling.
+                let timestamp = match key.creation_time.duration_since(UNIX_EPOCH) {
+                    Ok(age) => age.as_millis() as u64,
+                    Err(_) => {
+                        Self::skip_unrenderable(
+                            key.operation_id,
+                            "operation timestamp is before the unix epoch",
+                        )
+                        .await;
+                        continue;
+                    }
+                };
 
                 let tx = match op_log_val.operation_module_kind() {
                     "lnv2" => {
@@ -5406,15 +5433,21 @@ impl Multimint {
                 })
                 .await;
             if let Some(recovery) = recovery {
+                // The stored timestamp comes from the database and can predate
+                // the epoch; show the row at the epoch rather than panicking
+                // the read.
+                let recovered_at_ms = match recovery.recovered_at.0.duration_since(UNIX_EPOCH) {
+                    Ok(age) => age.as_millis() as u64,
+                    Err(_) => {
+                        error_to_flutter("Recovery record has a timestamp before the unix epoch")
+                            .await;
+                        0
+                    }
+                };
                 let recovery = Transaction {
                     kind: TransactionKind::Recovery,
                     amount: recovery.amount_msats,
-                    timestamp: recovery
-                        .recovered_at
-                        .0
-                        .duration_since(UNIX_EPOCH)
-                        .expect("Cannot be before unix epoch")
-                        .as_millis() as u64,
+                    timestamp: recovered_at_ms,
                     // Not an operation, but the UI hands the last row back as
                     // the cursor, which has to parse as an `OperationId`.
                     operation_id: vec![0; 32],
