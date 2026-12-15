@@ -75,6 +75,9 @@ const DEPRECATED_DEFAULT_RELAYS: &[&str] = &[
 /// to widen Discover beyond what is currently announced on nostr.
 const FEDERATION_OBSERVER_URL: &str = "https://observer.fedimint.org";
 
+/// Kind of the federation announcement events Discover consumes from relays.
+const FEDERATION_ANNOUNCEMENT_KIND: u16 = 38173;
+
 pub const NWC_SUPPORTED_METHODS: &[&str] = &["get_info", "get_balance", "pay_invoice"];
 
 /// Ceiling on a single wallet-connect payment, in msats (5,000 sats).
@@ -1184,7 +1187,8 @@ impl NostrClient {
             std::collections::HashMap::new();
 
         // Source 1: live nostr announcements (kind 38173).
-        let filter = nostr_sdk::prelude::Filter::new().kind(nostr_sdk::prelude::Kind::from(38173));
+        let filter = nostr_sdk::prelude::Filter::new()
+            .kind(nostr_sdk::prelude::Kind::from(FEDERATION_ANNOUNCEMENT_KIND));
         match self
             .nostr_client
             .fetch_events(filter)
@@ -2199,6 +2203,13 @@ impl TryFrom<nostr_sdk::prelude::Event> for PublicFederation {
     type Error = anyhow::Error;
 
     fn try_from(event: nostr_sdk::prelude::Event) -> Result<Self, Self::Error> {
+        // A relay is free to return more than the subscription filter asked
+        // for, so re-check the kind rather than trusting the filter to have
+        // kept non-announcements out.
+        if event.kind != nostr_sdk::prelude::Kind::from(FEDERATION_ANNOUNCEMENT_KIND) {
+            anyhow::bail!("Event is not a federation announcement");
+        }
+
         let tags = event.tags;
 
         // Required fields. A well-formed announcement must identify the
