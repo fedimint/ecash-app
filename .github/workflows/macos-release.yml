@@ -6,6 +6,22 @@ on:
   pull_request:
     branches:
       - master
+    paths:
+      - 'macos/**'
+      - 'rust/**'
+      - 'lib/**'
+      - 'assets/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - '.flutter-version'
+      - 'rust-toolchain.toml'
+      - 'scripts/package-macos.sh'
+      - '.github/workflows/macos-release.yml'
+
+concurrency:
+  group: macos-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: write
 jobs:
@@ -47,19 +63,31 @@ jobs:
         with:
           flutter-version: ${{ steps.flutter-version.outputs.version }}
           channel: 'stable'
+      # Shares the exact key written by ios-build on master (zero extra cache quota).
+      - name: Cache Flutter pub
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            **/.dart_tool
+          key: ${{ runner.os }}-flutter-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-flutter-
+      - name: Read Rust version
+        id: rust-version
+        run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> $GITHUB_OUTPUT
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust-version.outputs.version }}
       # `package-macos.sh` builds with `--target-dir rust/ecashapp/target`, so
-      # that is what needs caching. Without this the job recompiles every
-      # dependency — RocksDB from source included — on every run, which is
-      # essentially all of the ~25 minutes the build step takes.
-      #
-      # After the toolchain install on purpose: the cache key includes the rustc
-      # version.
+      # that is what needs caching. After the toolchain install on purpose: the
+      # cache key includes the rustc version.
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust/ecashapp
+          shared-key: macos-${{ github.event_name == 'pull_request' && 'debug' || 'release' }}
       - name: Install create-dmg
         run: brew install create-dmg
       - name: Import signing certificate
@@ -97,7 +125,10 @@ jobs:
           MACOS_NOTARIZE_APPLE_ID: ${{ env.IS_TAGGED_RELEASE == 'true' && secrets.MACOS_APPLE_ID || '' }}
           MACOS_NOTARIZE_TEAM_ID: ${{ env.IS_TAGGED_RELEASE == 'true' && secrets.MACOS_TEAM_ID || '' }}
           MACOS_NOTARIZE_PASSWORD: ${{ env.IS_TAGGED_RELEASE == 'true' && secrets.MACOS_APP_SPECIFIC_PASSWORD || '' }}
-        run: ./scripts/package-macos.sh
+        # PRs use release-dev to skip the ~24m fat LTO link on macOS runners
+        # (matching Android and iOS PR builds); tagged releases build the full
+        # shipping release profile.
+        run: ./scripts/package-macos.sh ${{ github.event_name == 'pull_request' && 'release-dev' || 'release' }}
       - name: Clean up keychain
         if: always()
         run: security delete-keychain $RUNNER_TEMP/app-signing.keychain-db || true

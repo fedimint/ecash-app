@@ -237,8 +237,8 @@ mod tests;
 a module that has none yet, create `src/<module>/tests.rs` and add the declaration above.
 For a `mod.rs` module (e.g. `src/wallet/mod.rs`), the file is `src/wallet/tests.rs`.
 
-CI runs the Flutter tests on every PR (`.github/workflows/test.yml`), and the Rust
-tests plus `cargo fmt --check`, `cargo clippy -- -D warnings`, `dart format`, the
+CI runs the Flutter tests and `dart format` on every PR (`.github/workflows/test.yml`),
+and the Rust tests plus `cargo fmt --check`, `cargo clippy -- -D warnings`, the
 ast-grep lints, and the translation checks in `.github/workflows/checks.yml`.
 
 iOS is covered by `.github/workflows/ios-build.yml`: the debug configuration on

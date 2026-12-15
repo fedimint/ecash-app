@@ -20,8 +20,10 @@ echo ""
 # Build Docker image if needed
 if ! docker image inspect $IMAGE_NAME &> /dev/null || [[ "${REBUILD_IMAGE:-}" == "1" ]]; then
     echo "Building Docker image..."
+    RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$PROJECT_ROOT/rust-toolchain.toml")
     docker build \
         --build-arg FLUTTER_VERSION=$(cat "$PROJECT_ROOT/.flutter-version") \
+        --build-arg RUST_VERSION="$RUST_VERSION" \
         --build-arg INSTALL_APPIMAGETOOL=true \
         -t $IMAGE_NAME "$SCRIPT_DIR"
 fi

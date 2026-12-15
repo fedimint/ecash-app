@@ -40,6 +40,8 @@ if [ "${ECASHAPP_IOS_CLEAN_ENV:-}" != "1" ]; then
   fi
   # Homebrew's rustup is keg-only, so its cargo isn't in /opt/homebrew/bin.
   # GitHub's macOS runner images install rustup this way.
+  # Forward CARGO_PROFILE_RELEASE_LTO when explicitly set (e.g. CI master builds
+  # using ThinLTO while tagged releases keep fat LTO).
   exec /usr/bin/env -i \
     ECASHAPP_IOS_CLEAN_ENV=1 \
     HOME="$HOME" \
@@ -47,6 +49,7 @@ if [ "${ECASHAPP_IOS_CLEAN_ENV:-}" != "1" ]; then
     TERM="${TERM:-dumb}" \
     PATH="/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/local/bin" \
     DEVELOPER_DIR="$developer_dir" \
+    ${CARGO_PROFILE_RELEASE_LTO:+CARGO_PROFILE_RELEASE_LTO="$CARGO_PROFILE_RELEASE_LTO"} \
     "$0" "$@"
 fi
 
@@ -88,7 +91,10 @@ export IPHONEOS_DEPLOYMENT_TARGET=16.0
 TARGET_DIR="${ROOT}/rust/ecashapp/target"
 
 echo "Building Rust for ${RUST_TARGET} (profile: ${PROFILE})..."
-cargo build \
+# staticlib only: iOS -force_loads libecashapp.a and never uses the cdylib.
+cargo rustc \
+  --lib \
+  --crate-type staticlib \
   --profile "${PROFILE}" \
   --manifest-path "${ROOT}/rust/ecashapp/Cargo.toml" \
   --target "${RUST_TARGET}" \

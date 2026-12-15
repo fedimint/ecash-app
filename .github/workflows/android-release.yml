@@ -13,6 +13,11 @@ permissions:
 jobs:
   build-release:
     runs-on: ubuntu-latest
+    env:
+      # Use ThinLTO on master merges for faster feedback while keeping full fat
+      # LTO for shipping v* tags. Both emit LLVM bitcode into dependency rlibs,
+      # so tagged releases still restore master's compiled dependency cache.
+      CARGO_PROFILE_RELEASE_LTO: ${{ startsWith(github.ref, 'refs/tags/') && 'true' || 'thin' }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/android-build

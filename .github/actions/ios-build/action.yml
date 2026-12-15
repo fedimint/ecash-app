@@ -93,10 +93,15 @@ runs:
         flutter-version: ${{ steps.flutter-version.outputs.version }}
         channel: 'stable'
 
+    - name: Read Rust version
+      id: rust-version
+      shell: bash
+      run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> $GITHUB_OUTPUT
+
     - name: Set up Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@master
       with:
-        toolchain: stable
+        toolchain: ${{ steps.rust-version.outputs.version }}
         targets: aarch64-apple-ios
 
     # Same reasoning as the Android action: `workspaces` must name the crate

@@ -67,8 +67,10 @@ if ! docker image inspect $IMAGE_NAME &> /dev/null || [[ "${REBUILD_IMAGE}" == "
         # AppImage binaries cannot execute under Rosetta inside Docker containers.
         EXTRA_BUILD_ARGS="--build-arg SKIP_APPIMAGETOOL=true"
     fi
+    RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$PROJECT_ROOT/rust-toolchain.toml")
     docker build --platform linux/amd64 $EXTRA_BUILD_ARGS \
         --build-arg FLUTTER_VERSION=$(cat "$PROJECT_ROOT/.flutter-version") \
+        --build-arg RUST_VERSION="$RUST_VERSION" \
         -t $IMAGE_NAME "$SCRIPT_DIR"
     echo ""
 else

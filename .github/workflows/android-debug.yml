@@ -5,6 +5,21 @@ on:
   pull_request:
     branches:
       - '**'
+    paths:
+      - 'android/**'
+      - 'rust/**'
+      - 'lib/**'
+      - 'assets/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - '.flutter-version'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/android-debug.yml'
+      - '.github/actions/android-build/**'
+
+concurrency:
+  group: android-debug-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-debug:

@@ -1,24 +1,38 @@
 #!/bin/bash
 set -e
 
+# Usage: scripts/package-macos.sh [release|release-dev]
+PROFILE="${1:-release}"
+case "$PROFILE" in
+  release|release-dev) ;;
+  *) echo "error: unknown profile '$PROFILE' (expected 'release' or 'release-dev')" >&2; exit 1 ;;
+esac
+
 # Clean previous build artifacts
 rm -rf build/macos *.dmg
 
-# Build Rust library (works fine inside Nix). The deployment target must match
+# Build Rust library (works fine inside Nix; cdylib only since macOS embeds the
+# dylib and never uses libecashapp.a). The deployment target must match
 # macos/Runner.xcodeproj and the Podfile platform; `nix develop` exports 14.0.
 export MACOSX_DEPLOYMENT_TARGET=12.0
-cargo build --release \
+cargo rustc --lib --crate-type cdylib --profile "$PROFILE" \
   --manifest-path rust/ecashapp/Cargo.toml \
   --target-dir rust/ecashapp/target
 
 # Rewrite Nix store library paths to system equivalents so the dylib works
 # outside the Nix sandbox (e.g. in a macOS .app bundle).
-DYLIB="rust/ecashapp/target/release/libecashapp.dylib"
+DYLIB="rust/ecashapp/target/${PROFILE}/libecashapp.dylib"
 if otool -L "$DYLIB" | grep -q '/nix/store/'; then
   for nix_path in $(otool -L "$DYLIB" | grep '/nix/store/' | awk '{print $1}'); do
     lib_name=$(basename "$nix_path")
     install_name_tool -change "$nix_path" "/usr/lib/$lib_name" "$DYLIB"
   done
+fi
+
+# Xcode's "Embed Rust Library" build phase reads target/release/libecashapp.dylib.
+if [ "$PROFILE" != "release" ]; then
+  mkdir -p rust/ecashapp/target/release
+  cp "$DYLIB" rust/ecashapp/target/release/libecashapp.dylib
 fi
 
 # Find system (non-Nix) Flutter — Nix's Flutter copies frameworks with

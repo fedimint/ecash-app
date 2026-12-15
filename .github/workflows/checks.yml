@@ -9,6 +9,10 @@ on:
     branches:
       - '**'
 
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   translations:
     name: Translation Checks
@@ -34,37 +38,28 @@ jobs:
 
   checks:
     runs-on: ubuntu-latest
+    env:
+      # Drop DWARF debug info in dev/test builds: shrinks the Rust cache from
+      # ~2.5 GB to ~1.2 GB (saving repo cache budget and halving restore time).
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
 
-      - name: Read Flutter version
-        id: flutter-version
-        run: echo "version=$(cat .flutter-version)" >> $GITHUB_OUTPUT
+      - name: Read Rust version
+        id: rust-version
+        run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> $GITHUB_OUTPUT
 
-      # Dart format check
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ steps.flutter-version.outputs.version }}
-          channel: 'stable'
-
-      - name: Get Flutter dependencies
-        run: flutter pub get
-
-      - name: Check Dart formatting
-        run: dart format --set-exit-if-changed lib/
-
-      # Rust checks
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.rust-version.outputs.version }}
           components: rustfmt, clippy
 
-      # This is the gate every pull request waits on, and it had no cache at
-      # all: fmt, clippy and test each ran against a cold target directory, so
-      # the job rebuilt all ~500 dependencies — RocksDB and aws-lc-sys from
-      # source included — for the 21-23 minutes it took.
-      #
+      # Fail fast on formatting before waiting on the ~1+ GB Rust cache restore.
+      - name: Check Rust formatting
+        working-directory: rust/ecashapp
+        run: cargo fmt --check
+
       # `workspaces` has to name the crate directory. There is no workspace at
       # the repo root, and the steps below `cd rust/ecashapp` with no
       # --target-dir, so Cargo writes to `rust/ecashapp/target`.
@@ -75,10 +70,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust/ecashapp
-
-      - name: Check Rust formatting
-        working-directory: rust/ecashapp
-        run: cargo fmt --check
 
       - name: Run Clippy
         working-directory: rust/ecashapp
