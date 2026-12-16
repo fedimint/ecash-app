@@ -41,8 +41,9 @@ RUN git clone https://github.com/flutter/flutter.git -b stable /opt/flutter \
 RUN git config --system --add safe.directory /opt/flutter \
     && chmod -R a+w /opt/flutter
 
-# Install Rust (stable toolchain, system-wide for all users)
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable \
+# Install Rust (pinned to rust-toolchain.toml, system-wide for all users)
+ARG RUST_VERSION=1.93.0
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain ${RUST_VERSION} \
     && rustup target add aarch64-linux-android \
     && chmod -R a+rx /opt/rustup /opt/cargo
 

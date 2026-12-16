@@ -1,0 +1,7 @@
+# Single source of truth for the Rust toolchain across CI, Docker, local
+# rustup (macOS/iOS), and — in Phase 2 — flake.nix.
+# Keep `components` unset here so build-only CI jobs and read-only Docker
+# containers do not trigger extra rustup downloads; `checks.yml` requests
+# rustfmt and clippy explicitly, and local rustup installs the default profile.
+[toolchain]
+channel = "1.93.0"

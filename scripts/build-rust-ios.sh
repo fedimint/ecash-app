@@ -40,6 +40,8 @@ if [ "${ECASHAPP_IOS_CLEAN_ENV:-}" != "1" ]; then
   fi
   # Homebrew's rustup is keg-only, so its cargo isn't in /opt/homebrew/bin.
   # GitHub's macOS runner images install rustup this way.
+  # THIN_LTO and CARGO_PROFILE_RELEASE_DEV_DEBUG are set by CI (see ios-build.yml
+  # and the ios-build action) and forwarded only when set.
   exec /usr/bin/env -i \
     ECASHAPP_IOS_CLEAN_ENV=1 \
     HOME="$HOME" \
@@ -47,6 +49,8 @@ if [ "${ECASHAPP_IOS_CLEAN_ENV:-}" != "1" ]; then
     TERM="${TERM:-dumb}" \
     PATH="/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/local/bin" \
     DEVELOPER_DIR="$developer_dir" \
+    ${THIN_LTO:+THIN_LTO="$THIN_LTO"} \
+    ${CARGO_PROFILE_RELEASE_DEV_DEBUG:+CARGO_PROFILE_RELEASE_DEV_DEBUG="$CARGO_PROFILE_RELEASE_DEV_DEBUG"} \
     "$0" "$@"
 fi
 
@@ -88,10 +92,21 @@ export IPHONEOS_DEPLOYMENT_TARGET=16.0
 TARGET_DIR="${ROOT}/rust/ecashapp/target"
 
 echo "Building Rust for ${RUST_TARGET} (profile: ${PROFILE})..."
-cargo build \
+# staticlib only: iOS -force_loads libecashapp.a and never uses the cdylib.
+#
+# THIN_LTO goes through rustc flags, which reach the final crate only, rather
+# than CARGO_PROFILE_RELEASE_LTO, which would recompile every dependency.
+RUSTC_ARGS=()
+if [ -n "${THIN_LTO:-}" ] && [ "$PROFILE" = "release" ]; then
+  RUSTC_ARGS=(-- -C lto=thin)
+fi
+cargo rustc \
+  --lib \
+  --crate-type staticlib \
   --profile "${PROFILE}" \
   --manifest-path "${ROOT}/rust/ecashapp/Cargo.toml" \
   --target "${RUST_TARGET}" \
-  --target-dir "${TARGET_DIR}"
+  --target-dir "${TARGET_DIR}" \
+  ${RUSTC_ARGS[@]+"${RUSTC_ARGS[@]}"}
 
 echo "Built: ${TARGET_DIR}/${RUST_TARGET}/${PROFILE}/libecashapp.a"

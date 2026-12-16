@@ -13,6 +13,12 @@ permissions:
 jobs:
   build-release:
     runs-on: ubuntu-latest
+    env:
+      # ThinLTO on master merges for faster feedback; shipping v* tags keep fat
+      # LTO. The build applies this to the final crate only. Setting it through
+      # CARGO_PROFILE_RELEASE_LTO would change every dependency's fingerprint
+      # (and the cache key), so tags could not reuse master's cache.
+      THIN_LTO: ${{ !startsWith(github.ref, 'refs/tags/') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/android-build

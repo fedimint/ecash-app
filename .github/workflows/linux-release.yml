@@ -3,14 +3,47 @@ on:
   push:
     tags:
       - 'v*'
+    # Writes the Rust cache that pull requests restore; see the cache comment in
+    # android-build. Only runs when something in the cache key changes (`paths`
+    # does not apply to tags).
+    branches:
+      - master
+    paths:
+      - 'rust/ecashapp/Cargo.lock'
+      - 'rust/ecashapp/Cargo.toml'
+      - 'rust-toolchain.toml'
+      - 'scripts/package-linux.sh'
+      - '.github/workflows/linux-release.yml'
+  # Actions caches expire after 7 days without use. Twice a week keeps them alive.
+  schedule:
+    - cron: '27 6 * * 1,4'
   pull_request:
     branches:
       - master
+    paths:
+      - 'linux/**'
+      - 'rust/**'
+      - 'lib/**'
+      - 'assets/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - '.flutter-version'
+      - 'rust-toolchain.toml'
+      - 'scripts/package-linux.sh'
+      - '.github/workflows/linux-release.yml'
+
+concurrency:
+  group: linux-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: write
 jobs:
   build-appimage:
     runs-on: ubuntu-latest
+    env:
+      # Shrinks the Rust cache; only affects the release-dev profile.
+      CARGO_PROFILE_RELEASE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
       - name: Read Flutter version
@@ -21,8 +54,30 @@ jobs:
         with:
           flutter-version: ${{ steps.flutter-version.outputs.version }}
           channel: 'stable'
+      # Shares the exact key written by android-build on master.
+      - name: Cache Flutter pub
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            **/.dart_tool
+          key: ${{ runner.os }}-flutter-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-flutter-
+      - name: Read Rust version
+        id: rust-version
+        run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> $GITHUB_OUTPUT
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust-version.outputs.version }}
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/ecashapp
+          shared-key: linux-${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'debug' }}
+          # Pull requests only read master's cache; see android-build/action.yml.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -32,7 +87,9 @@ jobs:
           sudo wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -O /usr/local/bin/appimagetool
           sudo chmod +x /usr/local/bin/appimagetool
       - name: Build AppImage
-        run: ./scripts/package-linux.sh
+        # PRs and master use release-dev to skip fat LTO (matching Android and iOS);
+        # tagged releases build the full shipping release profile.
+        run: ./scripts/package-linux.sh ${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'release-dev' }}
       - name: Upload artifact
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/upload-artifact@v4

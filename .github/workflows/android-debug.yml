@@ -2,9 +2,29 @@ name: Android Debug
 
 on:
   workflow_dispatch:
+  # No `paths:` filter here: `build-debug` is a required check, and a skipped
+  # workflow never reports a status, which would block the pull request.
   pull_request:
     branches:
       - '**'
+  # Writes the Rust cache that pull requests restore; see the cache comment in
+  # android-build. Only runs when something in the cache key changes.
+  push:
+    branches:
+      - master
+    paths:
+      - 'rust/ecashapp/Cargo.lock'
+      - 'rust/ecashapp/Cargo.toml'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/android-debug.yml'
+      - '.github/actions/android-build/**'
+  # Actions caches expire after 7 days without use. Twice a week keeps them alive.
+  schedule:
+    - cron: '7 6 * * 1,4'
+
+concurrency:
+  group: android-debug-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-debug:

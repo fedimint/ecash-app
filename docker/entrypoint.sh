@@ -58,7 +58,7 @@ if [[ "$BUILD_MODE" == "debug" ]]; then
 else
     RUST_PROFILE="release"
 fi
-cargo ndk -t arm64-v8a -P 23 -o "$JNI_LIBS_DIR" build --profile "$RUST_PROFILE" --target aarch64-linux-android
+cargo ndk -t arm64-v8a -P 23 -o "$JNI_LIBS_DIR" rustc --lib --crate-type cdylib --profile "$RUST_PROFILE" --target aarch64-linux-android
 
 # Move .so files to correct location
 find "$JNI_LIBS_DIR" -type f -name '*.so' -exec mv {} "$JNI_LIBS_DIR" \;

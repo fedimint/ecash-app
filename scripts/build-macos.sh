@@ -5,7 +5,7 @@
 # on the macOS versions the app claims to support.
 export MACOSX_DEPLOYMENT_TARGET=12.0
 
-cargo build --release --manifest-path $ROOT/rust/ecashapp/Cargo.toml --target-dir $ROOT/rust/ecashapp/target
+cargo rustc --lib --crate-type cdylib --release --manifest-path $ROOT/rust/ecashapp/Cargo.toml --target-dir $ROOT/rust/ecashapp/target
 
 # Rewrite Nix store library paths to system equivalents so the dylib works
 # outside the Nix sandbox (e.g. in a macOS .app bundle).

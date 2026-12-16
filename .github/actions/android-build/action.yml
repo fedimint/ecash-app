@@ -33,27 +33,6 @@ runs:
       id: slug
       shell: bash
       run: echo "sha8=$(echo ${GITHUB_SHA} | cut -c1-8)" >> $GITHUB_OUTPUT
-    
-    # Reclaim ~25-30GB from the runner (removes preinstalled .NET, GHC,
-    # large apt packages, Docker images) before the build needs the space.
-    - name: Free disk space
-      uses: jlumbroso/free-disk-space@main
-      with:
-        tool-cache: false
-        android: false
-        large-packages: true
-        docker-images: true
-        swap-storage: true
-
-    # Clean stale local build artifacts
-    - name: Clean builds
-      shell: bash
-      run: |
-        echo "Cleaning up old caches and build artifacts..."
-        flutter clean || true
-        rm -rf android/.gradle android/build build
-        rm -rf ~/.pub-cache/*
-        df -h
 
     # Cache Flutter pub packages
     - name: Cache Flutter pub
@@ -76,6 +55,10 @@ runs:
         distribution: temurin
         java-version: "17"
 
+    # Gradle is deliberately not cached. setup-gradle saved ~3.8 GB for a debug
+    # build, and more for release, to cut about 3.5 minutes. That does not fit
+    # in the 10 GB repo-wide limit next to the Rust caches, which save more.
+
     - name: Read Flutter version
       id: flutter-version
       shell: bash
@@ -87,31 +70,49 @@ runs:
         flutter-version: ${{ steps.flutter-version.outputs.version }}
         channel: 'stable'
 
+    - name: Read Rust version
+      id: rust-version
+      shell: bash
+      run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> $GITHUB_OUTPUT
+
     - name: Set up Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@master
       with:
-        toolchain: stable
+        toolchain: ${{ steps.rust-version.outputs.version }}
         targets: aarch64-linux-android
 
+    - name: Drop debug info from the debug Rust profile
+      shell: bash
+      # Shrinks the cache. Exported before the cache step so it is in the key.
+      run: echo "CARGO_PROFILE_RELEASE_DEV_DEBUG=0" >> "$GITHUB_ENV"
+
     # Caches the cargo registry, the git index, ~/.cargo/bin and the build
-    # artifacts, replacing three hand-rolled actions/cache steps.
+    # artifacts.
     #
-    # `workspaces` has to name the crate directory. There is no workspace at the
-    # repo root, and the build below does `cd rust/ecashapp && cargo ndk … build`
-    # with no --target-dir, so Cargo writes to `rust/ecashapp/target`. The old
-    # step cached `target` at the repo root — a path nothing writes to — so it
-    # never produced a cache entry and every run recompiled all ~500
-    # dependencies, RocksDB included, for about 20 minutes.
+    # `workspaces` has to name the crate directory because there is no workspace
+    # at the repo root and Cargo writes to `rust/ecashapp/target`.
+    #
+    # `shared-key` drops the job-id segment so adi-verification-apk.yml (`build`)
+    # reuses android-release.yml's (`build-release`) warm cache on master.
+    #
+    # Only master saves. GitHub lets every branch read master's caches but keeps
+    # a pull request's caches to itself, so letting pull requests save put ~5 GB
+    # per PR into a 10 GB repo-wide limit and evicted everyone's entries,
+    # master's included. android-debug.yml writes the debug key on master.
+    #
+    # rust-cache hashes every CARGO*, RUST*, CC*, CFLAGS*, CXX* and CMAKE*
+    # variable into the key, so any that differs between master and the builds
+    # meant to reuse its cache makes every restore miss.
     #
     # Must run after the toolchain is installed: the cache key includes the
-    # rustc version, so keying it earlier would pin to whatever compiler the
-    # runner image ships rather than the one the build actually uses.
+    # rustc version.
     - name: Cache Rust build
       uses: Swatinem/rust-cache@v2
       with:
         workspaces: rust/ecashapp
         # debug and release use different cargo profiles; keep them apart.
-        key: ${{ inputs.mode }}
+        shared-key: android-${{ inputs.mode }}
+        save-if: ${{ github.ref == 'refs/heads/master' }}
 
     - name: Install dependencies
       shell: bash
@@ -119,9 +120,12 @@ runs:
         sudo apt-get update
         sudo apt-get install -y zlib1g-dev clang libclang-dev libc6-dev-i386
 
+    - name: Install cargo-binstall
+      uses: taiki-e/install-action@cargo-binstall
+
     - name: Install cargo-ndk
       shell: bash
-      run: cargo install cargo-ndk || echo "cargo-ndk already installed"
+      run: command -v cargo-ndk >/dev/null || cargo binstall --no-confirm cargo-ndk
 
     - name: Install Flutter dependencies
       shell: bash
@@ -169,7 +173,7 @@ runs:
         else
           RUST_PROFILE="release"
         fi
-        cargo ndk -t arm64-v8a -P 23 -o "$JNI_LIBS_DIR" build --profile "$RUST_PROFILE" --target aarch64-linux-android
+        cargo ndk -t arm64-v8a -P 23 -o "$JNI_LIBS_DIR" rustc --lib --crate-type cdylib --profile "$RUST_PROFILE" --target aarch64-linux-android ${THIN_LTO:+-- -C lto=thin}
         find "$JNI_LIBS_DIR" -type f -name '*.so' -exec mv {} "$JNI_LIBS_DIR" \;
         find "$JNI_LIBS_DIR" -type d -empty -delete
         cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$JNI_LIBS_DIR/" 2>/dev/null || true
@@ -215,6 +219,10 @@ runs:
 
     - name: Build Flutter APK
       shell: bash
+      env:
+        # Signed builds run APK and AAB back-to-back; keeping the Gradle daemon
+        # alive avoids a cold JVM startup for the AAB.
+        GRADLE_OPTS: ${{ inputs.with-signing == 'true' && '-Dorg.gradle.daemon=true' || '' }}
       run: flutter build apk --${{ inputs.mode }}
 
     - name: Build Flutter App Bundle
@@ -222,6 +230,8 @@ runs:
       # debug PR checks halves the native packaging work and disk usage.
       if: inputs.with-signing == 'true'
       shell: bash
+      env:
+        GRADLE_OPTS: -Dorg.gradle.daemon=true
       run: flutter build appbundle --${{ inputs.mode }}
 
     - name: Rename APK

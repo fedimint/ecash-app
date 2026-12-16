@@ -9,6 +9,10 @@ on:
     branches:
       - master
 
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   flutter:
     name: Flutter Tests
@@ -26,8 +30,23 @@ jobs:
           flutter-version: ${{ steps.flutter-version.outputs.version }}
           channel: 'stable'
 
+      # Shares the exact key written by android-build on master (zero extra cache quota).
+      - name: Cache Flutter pub
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            **/.dart_tool
+          key: ${{ runner.os }}-flutter-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-flutter-
+
       - name: Install dependencies
         run: flutter pub get
+
+      # Kept here rather than checks.yml so Flutter is only set up once per PR.
+      - name: Check Dart formatting
+        run: dart format --set-exit-if-changed lib/
 
       - name: Run tests
         run: flutter test

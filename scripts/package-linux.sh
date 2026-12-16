@@ -1,18 +1,26 @@
 #!/bin/bash
 set -e
 
+# Usage: scripts/package-linux.sh [release|release-dev]
+PROFILE="${1:-release}"
+case "$PROFILE" in
+  release|release-dev) ;;
+  *) echo "error: unknown profile '$PROFILE' (expected 'release' or 'release-dev')" >&2; exit 1 ;;
+esac
+
 # Clean previous build artifacts
 rm -rf build/linux AppDir *.AppImage
 
-# Build Rust library
-cargo build --release --manifest-path rust/ecashapp/Cargo.toml --target-dir rust/ecashapp/target
+# Build Rust library (cdylib only; Linux does not use the staticlib)
+cargo rustc --lib --crate-type cdylib --profile "$PROFILE" \
+  --manifest-path rust/ecashapp/Cargo.toml --target-dir rust/ecashapp/target
 
 # Build Flutter app
 flutter pub get
 flutter build linux --release
 
 # Copy Rust library AFTER flutter build (flutter build wipes bundle/lib/)
-cp rust/ecashapp/target/release/libecashapp.so build/linux/x64/release/bundle/lib/
+cp "rust/ecashapp/target/${PROFILE}/libecashapp.so" build/linux/x64/release/bundle/lib/
 
 # Create AppDir structure
 mkdir -p AppDir/usr/share/icons/hicolor/512x512/apps
