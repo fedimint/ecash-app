@@ -73,8 +73,10 @@ export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
 export ANDROID_NDK="$ANDROID_NDK_HOME"
 
 # The former Docker builds saw the checkout as /workspace and recorded that path
-# in here. Gradle would fail trying to write to it.
-if grep -rqs "/workspace/" build/.cxx build/app/intermediates/flutter; then
+# in here. Gradle would fail trying to write to it. Only match it at the root, so
+# that a checkout in, say, ~/workspace does not lose its build/ every time.
+if [[ "$ROOT/" != /workspace/* ]] &&
+  grep -rqsE "(^|[^[:alnum:]_.-])/workspace/" build/.cxx build/app/intermediates/flutter; then
   echo "Removing build/, which is left over from a Docker build"
   rm -rf "$ROOT/build"
 fi
