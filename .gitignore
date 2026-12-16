@@ -50,9 +50,8 @@ app.*.map.json
 **/*.db/
 **/client.db.lock
 
-# Docker APK build artifacts (needed for faster incremental builds)
+# Left over from the former Docker builds
 .docker-cache/
-.dart_tool.host/
 AppDir/
 *.AppImage
 

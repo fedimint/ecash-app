@@ -28,6 +28,29 @@ just run
 
 Done! This will launch Ecash App on Linux.
 
+## Android Development
+
+Build a debug APK and install it on a phone that has USB debugging enabled:
+
+```bash
+just build-debug-android
+nix develop .#android --command adb install -r "$(ls -t build/app/outputs/flutter-apk/*.apk | head -1)"
+```
+
+Debug builds are signed with the key in `~/.local/share/ecash-app-android`. Keep it: a
+phone refuses updates signed with a different key, and uninstalling the app deletes its
+wallet.
+
+If you used the former Docker build, make your first build in that same checkout, so that
+it picks up your existing key from `.docker-cache/android`. On a new machine or in a fresh
+clone, copy that `debug.keystore` to the folder above first.
+
+## Linux AppImage
+
+CI builds it on every pull request that changes the app. Download the `linux-appimage`
+artifact from the pull request's "Linux Release" run. An AppImage built inside
+`nix develop` only runs on machines that have the same Nix store paths.
+
 ## Testing
 
 Both suites run on every pull request via `.github/workflows/test.yml` and

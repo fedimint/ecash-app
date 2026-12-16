@@ -14,13 +14,10 @@ build-linux:
   $ROOT/scripts/build-linux.sh release-dev
 
 build-debug-android *args:
-  $ROOT/docker/build-apk.sh debug {{args}}
+  nix develop "$ROOT#android" --command $ROOT/scripts/build-android.sh debug {{args}}
 
 build-release-android *args:
-  $ROOT/docker/build-apk.sh release {{args}}
-
-build-appimage:
-  $ROOT/docker/build-appimage.sh
+  nix develop "$ROOT#android" --command $ROOT/scripts/build-android.sh release {{args}}
 
 run-appimage-nixos path:
   # This is needed in NixOS, if you are on another OS you can simply open the AppImage
@@ -75,4 +72,4 @@ scan-apk:
     exit 1
   fi
   echo "Scanning: $APK"
-  fdroid scanner -v --exit-code "$APK"
+  nix develop "$ROOT#android" --command fdroid scanner -v --exit-code "$APK"

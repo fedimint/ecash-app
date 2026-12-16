@@ -23,7 +23,7 @@ nix develop
 All subsequent commands must be run within the `nix develop` shell.
 
 `flake.nix` also defines small single-purpose shells, so a CI job only downloads what it
-uses: `.#lint`, `.#rust` (fmt, clippy, tests) and `.#flutter`. The Rust version comes from
+uses: `.#lint`, `.#rust` (fmt, clippy, tests), `.#flutter` and `.#android`. The Rust version comes from
 `rust-toolchain.toml`. RocksDB is compiled from the version bundled with `librocksdb-sys`,
 as in release builds; don't point `ROCKSDB_LIB_DIR` at a nixpkgs copy.
 
@@ -35,12 +35,13 @@ All commands should be prefixed with `nix develop` or run within the nix shell:
   - Runs `flutter_rust_bridge_codegen` to generate Dart/Rust FFI bindings
   - Runs `flutter pub run build_runner build` for freezed code generation
 - `just build-linux` - Build the Rust library for Linux
-- `just build-debug-android` - Build debug APK using Docker (pass `--aab` for App Bundle)
+- `just build-debug-android` - Build debug APK in the `.#android` shell (pass `--aab` for App Bundle)
+- `just build-release-android` - Same, for release
 - `just run` - Run the app on Linux with software rendering
 
-Docker build (reproducible):
-- `./docker/build-apk.sh debug` - Build debug APK in Docker (add `--aab` for App Bundle)
-- `CLEAN=1 REBUILD_IMAGE=1 ./docker/build-apk.sh debug` - Clean build with image rebuild
+Gradle installs any SDK package it misses into the SDK, which fails in the read-only Nix
+store. If an Android build fails that way after a dependency update, add the package to
+`androidSdk` in `flake.nix`.
 
 ## Architecture
 
@@ -255,8 +256,8 @@ because simulator builds are deliberately unsupported (see
 
 ### Build Verification
 
-**Do not run `just build-debug-android` yourself.** The Docker-based Android build
-takes a long time and produces a large amount of output.
+**Do not run `just build-debug-android` yourself.** The Android build can take a long
+time and produces a large amount of output.
 
 After making code changes, run the fast checks instead:
 
