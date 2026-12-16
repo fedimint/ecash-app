@@ -45,6 +45,12 @@ If you used the former Docker build, make your first build in that same checkout
 it picks up your existing key from `.docker-cache/android`. On a new machine or in a fresh
 clone, copy that `debug.keystore` to the folder above first.
 
+## Linux AppImage
+
+CI builds it on every pull request that changes the app. Download the `linux-appimage`
+artifact from the pull request's "Linux Release" run. An AppImage built inside
+`nix develop` only runs on machines that have the same Nix store paths.
+
 ## Testing
 
 Both suites run on every pull request via `.github/workflows/test.yml` and

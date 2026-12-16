@@ -19,9 +19,6 @@ build-debug-android *args:
 build-release-android *args:
   nix develop "$ROOT#android" --command $ROOT/scripts/build-android.sh release {{args}}
 
-build-appimage:
-  $ROOT/docker/build-appimage.sh
-
 run-appimage-nixos path:
   # This is needed in NixOS, if you are on another OS you can simply open the AppImage
   appimage-run {{path}}
