@@ -22,6 +22,11 @@ nix develop
 
 All subsequent commands must be run within the `nix develop` shell.
 
+`flake.nix` also defines small single-purpose shells, so a CI job only downloads what it
+uses: `.#lint`, `.#rust` (fmt, clippy, tests) and `.#flutter`. The Rust version comes from
+`rust-toolchain.toml`. RocksDB is compiled from the version bundled with `librocksdb-sys`,
+as in release builds; don't point `ROCKSDB_LIB_DIR` at a nixpkgs copy.
+
 ## Build Commands
 
 All commands should be prefixed with `nix develop` or run within the nix shell:
