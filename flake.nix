@@ -21,10 +21,15 @@
         pkgs = import nixpkgs {
           inherit system;
           overlays = [ rust-overlay.overlays.default ];
+          # For the Android SDK.
+          config = {
+            allowUnfree = true;
+            android_sdk.accept_license = true;
+          };
         };
         inherit (pkgs) lib stdenv;
 
-        # The same version CI, Docker and local rustup use. After bumping it to a
+        # The same version CI and local rustup use. After bumping it to a
         # release newer than the lock file, run `nix flake update rust-overlay`.
         rustVersion = (lib.importTOML ./rust-toolchain.toml).toolchain.channel;
         rustWith = extensions: pkgs.rust-bin.stable.${rustVersion}.minimal.override { inherit extensions; };
@@ -66,6 +71,27 @@
           pkgs.flutter
           pkgs.just
         ];
+
+        # Gradle installs any SDK package it misses into the SDK itself, which
+        # fails in the read-only Nix store, so everything it wants must be here.
+        androidNdkVersion = "27.3.13750724"; # android/app/build.gradle.kts
+        androidBuildTools = "35.0.0";
+        androidSdk =
+          (pkgs.androidenv.composeAndroidPackages {
+            platformVersions = [
+              "34"
+              "35"
+              "36"
+            ];
+            buildToolsVersions = [
+              "34.0.0" # the Android Gradle plugin's default
+              androidBuildTools
+            ];
+            cmakeVersions = [ "3.22.1" ];
+            includeNDK = true;
+            ndkVersions = [ androidNdkVersion ];
+          }).androidsdk;
+        androidHome = "${androidSdk}/libexec/android-sdk";
 
         # Flutter builds Linux apps with clang specifically. Without one here it
         # silently picks up the host's, or fails where there is none.
@@ -130,7 +156,6 @@
                 pkgs.cargo-expand
               ]
               ++ lib.optionals stdenv.isLinux [
-                pkgs.fdroidserver
                 (pkgs.appimage-run.override {
                   extraPkgs = pkgs: [
                     pkgs.libepoxy
@@ -167,6 +192,29 @@
               ])
               pkgs.just
             ];
+          };
+
+          android = mkShell {
+            packages =
+              nativeBuildTools
+              ++ flutterTools
+              ++ [
+                (pkgs.rust-bin.stable.${rustVersion}.minimal.override {
+                  targets = [ "aarch64-linux-android" ];
+                })
+                androidSdk
+                pkgs.cargo-ndk
+                pkgs.jdk17
+              ]
+              # For `just scan-apk`, which needs the SDK too.
+              ++ lib.optional stdenv.isLinux pkgs.fdroidserver;
+
+            ANDROID_HOME = androidHome;
+            ANDROID_NDK_HOME = "${androidHome}/ndk/${androidNdkVersion}";
+            JAVA_HOME = pkgs.jdk17.home;
+            # The aapt2 Gradle downloads from Maven does not run on NixOS.
+            GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidHome}/build-tools/${androidBuildTools}/aapt2";
+            FLUTTER_SUPPRESS_ANALYTICS = "true";
           };
 
           flutter = pkgs.mkShell {

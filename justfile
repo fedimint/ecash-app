@@ -14,10 +14,10 @@ build-linux:
   $ROOT/scripts/build-linux.sh release-dev
 
 build-debug-android *args:
-  $ROOT/docker/build-apk.sh debug {{args}}
+  nix develop "$ROOT#android" --command $ROOT/scripts/build-android.sh debug {{args}}
 
 build-release-android *args:
-  $ROOT/docker/build-apk.sh release {{args}}
+  nix develop "$ROOT#android" --command $ROOT/scripts/build-android.sh release {{args}}
 
 build-appimage:
   $ROOT/docker/build-appimage.sh
@@ -75,4 +75,4 @@ scan-apk:
     exit 1
   fi
   echo "Scanning: $APK"
-  fdroid scanner -v --exit-code "$APK"
+  nix develop "$ROOT#android" --command fdroid scanner -v --exit-code "$APK"

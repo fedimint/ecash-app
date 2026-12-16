@@ -59,12 +59,11 @@ fi
 "$ROOT/scripts/build-rust-ios.sh" device "${IOS_RUST_PROFILE:-release-dev}"
 
 # Rewrite ios/Flutter/Generated.xcconfig and install pods before the run. The
-# Docker Android build mounts the repo at /workspace and leaves container paths
-# behind (FLUTTER_ROOT=/opt/flutter), which makes the Podfile's flutter_root
-# helper fail with a confusing "must exist" error. Note `flutter pub get` does
-# NOT fix this — only an iOS build does, and --config-only is that without the
-# build. It must run after the Rust lib exists, since pod install reads the
-# xcconfigs that reference it.
+# Android build uses the Nix shell's Flutter and leaves its path behind
+# (FLUTTER_ROOT=/nix/store/...), and Xcode cannot build with that one. Note
+# `flutter pub get` does NOT fix this — only an iOS build does, and --config-only
+# is that without the build. It must run after the Rust lib exists, since pod
+# install reads the xcconfigs that reference it.
 echo "Updating iOS project configuration..."
 flutter build ios --config-only --debug
 
