@@ -210,8 +210,13 @@
             ANDROID_HOME = androidHome;
             ANDROID_NDK_HOME = "${androidHome}/ndk/${androidNdkVersion}";
             JAVA_HOME = pkgs.jdk17.home;
-            # The aapt2 Gradle downloads from Maven does not run on NixOS.
-            GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidHome}/build-tools/${androidBuildTools}/aapt2";
+            GRADLE_OPTS = lib.concatStringsSep " " [
+              # Flutter prefers the JDK of an installed Android Studio to JAVA_HOME,
+              # and another JDK compiles to different bytecode.
+              "-Dorg.gradle.java.home=${pkgs.jdk17.home}"
+              # The aapt2 Gradle downloads from Maven does not run on NixOS.
+              "-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidHome}/build-tools/${androidBuildTools}/aapt2"
+            ];
             FLUTTER_SUPPRESS_ANALYTICS = "true";
           };
 
