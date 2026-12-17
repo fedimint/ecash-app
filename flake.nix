@@ -93,6 +93,12 @@
           }).androidsdk;
         androidHome = "${androidSdk}/libexec/android-sdk";
 
+        # The launcher at the start of every AppImage.
+        appimageRuntime = pkgs.fetchurl {
+          url = "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64";
+          hash = "sha256-L8qLRDySUQ8Ug6iD9gBhrQm0a5eLJjHIB82HOkfsJg0=";
+        };
+
         # Flutter builds Linux apps with clang specifically. Without one here it
         # silently picks up the host's, or fails where there is none.
         mkShell = pkgs.mkShell.override { stdenv = pkgs.clangStdenv; };
@@ -194,6 +200,27 @@
             ];
           };
 
+          # For the AppImage.
+          linux = mkShell {
+            packages =
+              nativeBuildTools
+              ++ flutterTools
+              ++ [
+                (rustWith [ ])
+                pkgs.appstream
+                # Flutter prefers the system's versions of these three to its own, and
+                # the order of the linked libraries depends on that of pkg-config.
+                pkgs.gitMinimal
+                pkgs.ninja
+                pkgs.pkg-config
+                pkgs.patchelf
+                pkgs.squashfsTools
+              ];
+
+            APPIMAGE_RUNTIME = appimageRuntime;
+            FLUTTER_SUPPRESS_ANALYTICS = "true";
+          };
+
           android = mkShell {
             packages =
               nativeBuildTools
@@ -227,8 +254,10 @@
               pkgs.curl
               pkgs.gitMinimal
               pkgs.jq
+              pkgs.squashfsTools
               pkgs.unzip
             ];
+            APPIMAGE_RUNTIME = appimageRuntime;
           };
 
           flutter = pkgs.mkShell {

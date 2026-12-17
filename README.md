@@ -49,7 +49,7 @@ It’s built with **Flutter** for the UI and **Rust** (via [Flutter Rust Bridge]
 
 ---
 
-The Android releases are reproducible: you can [verify](./docs/verifying-releases.md) that the APK on GitHub and Zapstore was built from this source code.
+The APK on GitHub and Zapstore and the Linux AppImage are reproducible: you can [verify](./docs/verifying-releases.md) that they were built from this source code.
 
 See [contributing](./docs/contributing.md) for getting setup with a development environment.
 

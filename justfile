@@ -19,6 +19,10 @@ build-debug-android *args:
 build-release-android *args:
   nix develop "$ROOT#android" --command $ROOT/scripts/build-android.sh release {{args}}
 
+# profile: release (shipping) or release-dev (faster)
+build-appimage profile="release":
+  nix develop "$ROOT#linux" --command $ROOT/scripts/package-linux.sh {{profile}}
+
 run-appimage-nixos path:
   # This is needed in NixOS, if you are on another OS you can simply open the AppImage
   appimage-run {{path}}
@@ -62,6 +66,6 @@ lint-translations:
 gen-l10n:
   flutter gen-l10n
 
-# Rebuild a release and check that the published APK is identical
-verify-release tag apk="":
-  nix develop "$ROOT#verify" --command $ROOT/scripts/verify-release.sh {{tag}} {{apk}}
+# Rebuild a release and check that the published APK and AppImage are identical
+verify-release tag file="":
+  nix develop "$ROOT#verify" --command $ROOT/scripts/verify-release.sh {{tag}} {{file}}
