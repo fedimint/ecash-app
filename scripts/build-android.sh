@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Build the debug or release APK, or an App Bundle with --aab.
 #
-# Usage: scripts/build-android.sh [debug|release] [--aab]
+# Usage: scripts/build-android.sh [debug|release] [--apk] [--aab]
 #
 # Run it through `just build-debug-android` / `just build-release-android`,
 # which enter `nix develop .#android` for the SDK, NDK, JDK, Flutter and Rust.
+# CI does the same in .github/actions/android-build.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,13 +18,15 @@ case "$MODE" in
   release) RUST_PROFILE="release" ;;
   *) echo "error: unknown build mode '$MODE' (expected 'debug' or 'release')" >&2; exit 1 ;;
 esac
-FORMAT="apk"
+FORMATS=()
 for arg in "$@"; do
   case "$arg" in
-    --aab) FORMAT="aab" ;;
-    *) echo "error: unknown flag '$arg' (expected '--aab')" >&2; exit 1 ;;
+    --apk) FORMATS+=("apk") ;;
+    --aab) FORMATS+=("aab") ;;
+    *) echo "error: unknown flag '$arg' (expected '--apk' or '--aab')" >&2; exit 1 ;;
   esac
 done
+[ ${#FORMATS[@]} -gt 0 ] || FORMATS=("apk")
 if [ -z "${ANDROID_NDK_HOME:-}" ]; then
   echo "error: ANDROID_NDK_HOME is not set; use 'just build-$MODE-android'" >&2
   exit 1
@@ -90,6 +93,13 @@ done
 
 flutter pub get
 
+# THIN_LTO is set by android-release.yml. It goes through rustc flags, which reach
+# the final crate only. CARGO_PROFILE_RELEASE_LTO would recompile every dependency.
+RUSTC_ARGS=()
+if [ -n "${THIN_LTO:-}" ] && [ "$MODE" = "release" ]; then
+  RUSTC_ARGS=(-- -C lto=thin)
+fi
+
 JNI_LIBS_DIR="$ROOT/android/app/src/main/jniLibs/arm64-v8a"
 mkdir -p "$JNI_LIBS_DIR"
 # Some library names contain a hash, so old ones would pile up in the APK.
@@ -97,7 +107,8 @@ rm -f "$JNI_LIBS_DIR"/*.so
 (
   cd rust/ecashapp
   cargo ndk -t arm64-v8a -P 23 -o "$JNI_LIBS_DIR" \
-    rustc --lib --crate-type cdylib --profile "$RUST_PROFILE" --target aarch64-linux-android
+    rustc --lib --crate-type cdylib --profile "$RUST_PROFILE" --target aarch64-linux-android \
+    ${RUSTC_ARGS[@]+"${RUSTC_ARGS[@]}"}
 )
 # cargo-ndk nests its output in an ABI directory of its own.
 find "$JNI_LIBS_DIR" -mindepth 2 -type f -name '*.so' -exec mv {} "$JNI_LIBS_DIR" \;
@@ -106,19 +117,20 @@ find "$JNI_LIBS_DIR" -mindepth 1 -type d -empty -delete
 # could not overwrite a read-only copy.
 install -m 755 "$SYSROOT/usr/lib/aarch64-linux-android/libc++_shared.so" "$JNI_LIBS_DIR/"
 
-if [ "$FORMAT" = "aab" ]; then
-  flutter build appbundle "--$MODE"
-  OUT_DIR="build/app/outputs/bundle/$MODE"
-else
-  flutter build apk "--$MODE"
-  OUT_DIR="build/app/outputs/flutter-apk"
-fi
-
 # `just scan-apk` looks for this name.
 VERSION="$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)"
-OUT="$OUT_DIR/ecashapp-$VERSION-$MODE-$(date +%Y%m%d-%H%M%S).$FORMAT"
-mv "$OUT_DIR/app-$MODE.$FORMAT" "$OUT"
-echo "Build complete: $OUT"
+NAME="ecashapp-$VERSION-$MODE-$(date +%Y%m%d-%H%M%S)"
+for format in "${FORMATS[@]}"; do
+  if [ "$format" = "aab" ]; then
+    flutter build appbundle "--$MODE"
+    out_dir="build/app/outputs/bundle/$MODE"
+  else
+    flutter build apk "--$MODE"
+    out_dir="build/app/outputs/flutter-apk"
+  fi
+  mv "$out_dir/app-$MODE.$format" "$out_dir/$NAME.$format"
+  echo "Build complete: $out_dir/$NAME.$format"
+done
 if [ "$MODE" = "debug" ] && [ -n "$KEY_WARNING" ]; then
   echo "$KEY_WARNING" >&2
 fi

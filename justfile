@@ -72,4 +72,4 @@ scan-apk:
     exit 1
   fi
   echo "Scanning: $APK"
-  nix develop "$ROOT#android" --command fdroid scanner -v --exit-code "$APK"
+  nix develop "$ROOT#fdroid" --command fdroid scanner -v --exit-code "$APK"

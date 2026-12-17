@@ -205,9 +205,7 @@
                 androidSdk
                 pkgs.cargo-ndk
                 pkgs.jdk17
-              ]
-              # For `just scan-apk`, which needs the SDK too.
-              ++ lib.optional stdenv.isLinux pkgs.fdroidserver;
+              ];
 
             ANDROID_HOME = androidHome;
             ANDROID_NDK_HOME = "${androidHome}/ndk/${androidNdkVersion}";
@@ -215,6 +213,12 @@
             # The aapt2 Gradle downloads from Maven does not run on NixOS.
             GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidHome}/build-tools/${androidBuildTools}/aapt2";
             FLUTTER_SUPPRESS_ANALYTICS = "true";
+          };
+
+          # For `just scan-apk`.
+          fdroid = pkgs.mkShell {
+            packages = [ pkgs.fdroidserver ];
+            ANDROID_HOME = androidHome;
           };
 
           flutter = pkgs.mkShell {

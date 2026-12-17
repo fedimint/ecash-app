@@ -1,5 +1,5 @@
 name: "Android Build (Rust + Flutter)"
-description: "Sets up Rust, Flutter, NDK, builds Rust lib and Flutter APK"
+description: "Builds the Android app in the flake's `android` shell, like `just build-debug-android`"
 inputs:
   mode:
     description: "Build mode: debug or release"
@@ -45,49 +45,28 @@ runs:
         restore-keys: |
           ${{ runner.os }}-flutter-
 
-    # Pin the JDK instead of inheriting the runner's default. ubuntu-latest
-    # moved to an image whose default is JDK 25, which Gradle 8.10.2 cannot run
-    # on (the build fails with just "What went wrong: 25.0.5"). 17 matches
-    # `nix develop .#android` and what the 24.04 runners shipped.
-    - name: Set up Java
-      uses: actions/setup-java@v4
-      with:
-        distribution: temurin
-        java-version: "17"
-
     # Gradle is deliberately not cached. setup-gradle saved ~3.8 GB for a debug
     # build, and more for release, to cut about 3.5 minutes. That does not fit
     # in the 10 GB repo-wide limit next to the Rust caches, which save more.
 
-    - name: Read Flutter version
-      id: flutter-version
+    - uses: cachix/install-nix-action@v31
+
+    # The hash changes whenever anything in the shell does. It goes into the cache
+    # key because CMake caches in target/ name the compiler by its store path.
+    - name: Enter the Nix shell
+      id: nix
       shell: bash
-      run: echo "version=$(cat .flutter-version)" >> $GITHUB_OUTPUT
-
-    - name: Set up Flutter
-      uses: subosito/flutter-action@v2
-      with:
-        flutter-version: ${{ steps.flutter-version.outputs.version }}
-        channel: 'stable'
-
-    - name: Read Rust version
-      id: rust-version
-      shell: bash
-      run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> $GITHUB_OUTPUT
-
-    - name: Set up Rust
-      uses: dtolnay/rust-toolchain@master
-      with:
-        toolchain: ${{ steps.rust-version.outputs.version }}
-        targets: aarch64-linux-android
+      run: |
+        nix develop .#android --command true
+        drv="$(nix eval --raw ".#devShells.x86_64-linux.android.drvPath")"
+        echo "shell=$(basename "$drv" | cut -c1-8)" >> "$GITHUB_OUTPUT"
 
     - name: Drop debug info from the debug Rust profile
       shell: bash
       # Shrinks the cache. Exported before the cache step so it is in the key.
       run: echo "CARGO_PROFILE_RELEASE_DEV_DEBUG=0" >> "$GITHUB_ENV"
 
-    # Caches the cargo registry, the git index, ~/.cargo/bin and the build
-    # artifacts.
+    # Caches the cargo registry, the git index and the build artifacts.
     #
     # `workspaces` has to name the crate directory because there is no workspace
     # at the repo root and Cargo writes to `rust/ecashapp/target`.
@@ -104,32 +83,16 @@ runs:
     # variable into the key, so any that differs between master and the builds
     # meant to reuse its cache makes every restore miss.
     #
-    # Must run after the toolchain is installed: the cache key includes the
-    # rustc version.
+    # `cmd-format` makes it ask the Nix shell's cargo and rustc, not the runner's.
     - name: Cache Rust build
       uses: Swatinem/rust-cache@v2
       with:
         workspaces: rust/ecashapp
         # debug and release use different cargo profiles; keep them apart.
-        shared-key: android-${{ inputs.mode }}
+        shared-key: android-${{ inputs.mode }}-${{ steps.nix.outputs.shell }}
+        cmd-format: nix develop ${{ github.workspace }}#android --command {0}
+        cache-bin: "false"
         save-if: ${{ github.ref == 'refs/heads/master' }}
-
-    - name: Install dependencies
-      shell: bash
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y zlib1g-dev clang libclang-dev libc6-dev-i386
-
-    - name: Install cargo-binstall
-      uses: taiki-e/install-action@cargo-binstall
-
-    - name: Install cargo-ndk
-      shell: bash
-      run: command -v cargo-ndk >/dev/null || cargo binstall --no-confirm cargo-ndk
-
-    - name: Install Flutter dependencies
-      shell: bash
-      run: flutter pub get
 
     - name: Update package ID for production release
       if: inputs.use-production-package-id == 'true'
@@ -149,34 +112,6 @@ runs:
 
         # Update APPLICATION_ID in Linux CMakeLists.txt
         sed -i 's/set(APPLICATION_ID ".*")/set(APPLICATION_ID "org.fedimint.app")/' linux/CMakeLists.txt
-
-    - name: Build Rust library for Android
-      shell: bash
-      run: |
-        ROOT="$(pwd)"
-        RUST_DIR="$ROOT/rust/ecashapp"
-        JNI_LIBS_DIR="$ROOT/android/app/src/main/jniLibs/arm64-v8a"
-        mkdir -p "$JNI_LIBS_DIR"
-
-        export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android23-clang"
-        export CXX_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android23-clang++"
-        export AR_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
-        export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android23-clang"
-
-        export CFLAGS_aarch64_linux_android="--sysroot=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
-        export CXXFLAGS_aarch64_linux_android="--sysroot=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
-        export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot -I$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include -I$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/aarch64-linux-android"
-
-        cd "$RUST_DIR"
-        if [[ "${{ inputs.mode }}" == "debug" ]]; then
-          RUST_PROFILE="release-dev"
-        else
-          RUST_PROFILE="release"
-        fi
-        cargo ndk -t arm64-v8a -P 23 -o "$JNI_LIBS_DIR" rustc --lib --crate-type cdylib --profile "$RUST_PROFILE" --target aarch64-linux-android ${THIN_LTO:+-- -C lto=thin}
-        find "$JNI_LIBS_DIR" -type f -name '*.so' -exec mv {} "$JNI_LIBS_DIR" \;
-        find "$JNI_LIBS_DIR" -type d -empty -delete
-        cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$JNI_LIBS_DIR/" 2>/dev/null || true
 
     - name: Setup Release Keystore
       if: inputs.with-signing == 'true'
@@ -217,33 +152,18 @@ runs:
         echo "version_code=$VERSION_CODE" >> $GITHUB_OUTPUT
         echo "version_name=$VERSION_NAME" >> $GITHUB_OUTPUT
 
-    - name: Build Flutter APK
+    # The App Bundle is only consumed by the signed release workflow.
+    - name: Build the app
       shell: bash
-      env:
-        # Signed builds run APK and AAB back-to-back; keeping the Gradle daemon
-        # alive avoids a cold JVM startup for the AAB.
-        GRADLE_OPTS: ${{ inputs.with-signing == 'true' && '-Dorg.gradle.daemon=true' || '' }}
-      run: flutter build apk --${{ inputs.mode }}
+      run: >-
+        nix develop .#android --command ./scripts/build-android.sh ${{ inputs.mode }}
+        --apk ${{ inputs.with-signing == 'true' && '--aab' || '' }}
 
-    - name: Build Flutter App Bundle
-      # The AAB is only consumed by the signed release workflow. Skipping it on
-      # debug PR checks halves the native packaging work and disk usage.
-      if: inputs.with-signing == 'true'
-      shell: bash
-      env:
-        GRADLE_OPTS: -Dorg.gradle.daemon=true
-      run: flutter build appbundle --${{ inputs.mode }}
-
-    - name: Rename APK
+    # zapstore.yaml finds the APK in the GitHub release by this name.
+    - name: Rename the APK and the App Bundle
       if: inputs.with-signing == 'true'
       shell: bash
       run: |
-        mv build/app/outputs/flutter-apk/app-release.apk \
-        build/app/outputs/flutter-apk/ecash-app-${{ steps.version.outputs.version_name }}+${{ steps.version.outputs.version_code }}-${{ steps.slug.outputs.sha8 }}.apk
-
-    - name: Rename AAB
-      if: inputs.with-signing == 'true'
-      shell: bash
-      run: |
-        mv build/app/outputs/bundle/release/app-release.aab \
-        build/app/outputs/bundle/release/ecash-app-${{ steps.version.outputs.version_name }}+${{ steps.version.outputs.version_code }}-${{ steps.slug.outputs.sha8 }}.aab
+        name="ecash-app-${{ steps.version.outputs.version_name }}+${{ steps.version.outputs.version_code }}-${{ steps.slug.outputs.sha8 }}"
+        mv build/app/outputs/flutter-apk/ecashapp-*.apk "build/app/outputs/flutter-apk/$name.apk"
+        mv build/app/outputs/bundle/release/ecashapp-*.aab "build/app/outputs/bundle/release/$name.aab"

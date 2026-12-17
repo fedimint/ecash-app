@@ -20,15 +20,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Read Flutter version
-        id: flutter-version
-        run: echo "version=$(cat .flutter-version)" >> $GITHUB_OUTPUT
+      - uses: cachix/install-nix-action@v31
 
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ steps.flutter-version.outputs.version }}
-          channel: 'stable'
+      # Nix decides the version, and .flutter-version passes it on to the jobs that
+      # do not use Nix (Linux AppImage, macOS, iOS).
+      - name: Check that .flutter-version matches the Nix shell
+        run: |
+          nix_version="$(nix develop .#flutter --command flutter --version | sed -n 's/^Flutter \([0-9.]*\) .*/\1/p')"
+          if [ "$nix_version" != "$(cat .flutter-version)" ]; then
+            echo "::error file=.flutter-version::The Nix shell has Flutter $nix_version. Put that version in .flutter-version."
+            exit 1
+          fi
 
       # Shares the exact key written by android-build on master (zero extra cache quota).
       - name: Cache Flutter pub
@@ -42,11 +44,11 @@ jobs:
             ${{ runner.os }}-flutter-
 
       - name: Install dependencies
-        run: flutter pub get
+        run: nix develop .#flutter --command flutter pub get
 
       # Kept here rather than checks.yml so Flutter is only set up once per PR.
       - name: Check Dart formatting
-        run: dart format --set-exit-if-changed lib/
+        run: nix develop .#flutter --command dart format --set-exit-if-changed lib/
 
       - name: Run tests
-        run: flutter test
+        run: nix develop .#flutter --command flutter test
