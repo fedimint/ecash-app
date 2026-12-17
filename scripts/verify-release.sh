@@ -71,10 +71,11 @@ if apksigcopier copy "$APK" "${OURS[0]}" "$WORK/ours.apk" 2>"$WORK/error" && cmp
 fi
 
 cat "$WORK/error" >&2
-mkdir "$WORK/published" "$WORK/ours"
-unzip -q "$APK" -d "$WORK/published"
-unzip -q "${OURS[0]}" -d "$WORK/ours"
 echo "NO MATCH. Files that differ:"
+mkdir "$WORK/published" "$WORK/ours"
+# A damaged APK makes unzip fail, but it still unpacks what it can.
+unzip -q "$APK" -d "$WORK/published" || true
+unzip -q "${OURS[0]}" -d "$WORK/ours" || true
 (cd "$WORK" && diff -rq published ours) || true
 echo "Our build is in $BUILD_DIR/build/app/outputs/flutter-apk"
 exit 1
