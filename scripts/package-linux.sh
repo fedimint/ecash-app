@@ -36,10 +36,15 @@ export CFLAGS="-ffile-prefix-map=$CARGO_DIR=/cargo -ffile-prefix-map=$ROOT=/ecas
 export CXXFLAGS="$CFLAGS"
 
 mkdir -p build
+rm -f build/glibc_compat*.o
 "${CC:-cc}" -O2 -fPIC -c linux/glibc_compat.c -o build/glibc_compat.o
+# Cargo only looks at the arguments, not at the file. With the hash in its name,
+# Cargo links the library again when the file changes.
+COMPAT="$ROOT/build/glibc_compat-$(sha256sum build/glibc_compat.o | cut -c1-16).o"
+mv build/glibc_compat.o "$COMPAT"
 cargo rustc --lib --crate-type cdylib --profile "$PROFILE" \
   --manifest-path rust/ecashapp/Cargo.toml --target-dir rust/ecashapp/target \
-  -- -C "link-arg=$ROOT/build/glibc_compat.o"
+  -- -C "link-arg=$COMPAT"
 
 flutter pub get
 flutter build linux --release
