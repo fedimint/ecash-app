@@ -47,9 +47,12 @@ clone, copy that `debug.keystore` to the folder above first.
 
 ## Linux AppImage
 
-CI builds it on every pull request that changes the app. Download the `linux-appimage`
-artifact from the pull request's "Linux Release" run. An AppImage built inside
-`nix develop` only runs on machines that have the same Nix store paths.
+```bash
+just build-appimage                # or: just build-appimage release-dev
+```
+
+The result has to run on Ubuntu 22.04 and newer, without Nix. `scripts/package-linux.sh`
+makes the app use the system's libraries, and fails if it needs a newer glibc.
 
 ## Testing
 

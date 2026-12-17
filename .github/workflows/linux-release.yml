@@ -12,6 +12,8 @@ on:
       - 'rust/ecashapp/Cargo.lock'
       - 'rust/ecashapp/Cargo.toml'
       - 'rust-toolchain.toml'
+      - 'flake.nix'
+      - 'flake.lock'
       - 'scripts/package-linux.sh'
       - '.github/workflows/linux-release.yml'
   # Actions caches expire after 7 days without use. Twice a week keeps them alive.
@@ -29,6 +31,8 @@ on:
       - 'pubspec.lock'
       - '.flutter-version'
       - 'rust-toolchain.toml'
+      - 'flake.nix'
+      - 'flake.lock'
       - 'scripts/package-linux.sh'
       - '.github/workflows/linux-release.yml'
 
@@ -46,14 +50,6 @@ jobs:
       CARGO_PROFILE_RELEASE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
-      - name: Read Flutter version
-        id: flutter-version
-        run: echo "version=$(cat .flutter-version)" >> $GITHUB_OUTPUT
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ steps.flutter-version.outputs.version }}
-          channel: 'stable'
       # Shares the exact key written by android-build on master.
       - name: Cache Flutter pub
         uses: actions/cache@v4
@@ -64,32 +60,34 @@ jobs:
           key: ${{ runner.os }}-flutter-${{ hashFiles('pubspec.lock') }}
           restore-keys: |
             ${{ runner.os }}-flutter-
-      - name: Read Rust version
-        id: rust-version
-        run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> $GITHUB_OUTPUT
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ steps.rust-version.outputs.version }}
+      - uses: cachix/install-nix-action@v31
+      # See android-build/action.yml for why the hashes are in the cache key.
+      - name: Enter the Nix shell
+        id: nix
+        run: |
+          nix develop .#linux --command true
+          drv="$(nix eval --raw ".#devShells.x86_64-linux.linux.drvPath")"
+          echo "shell=$(basename "$drv" | cut -c1-8)" >> "$GITHUB_OUTPUT"
+          echo "script=$(sha256sum scripts/package-linux.sh | cut -c1-8)" >> "$GITHUB_OUTPUT"
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust/ecashapp
-          shared-key: linux-${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'debug' }}
+          shared-key: linux-${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'debug' }}-${{ steps.nix.outputs.shell }}-${{ steps.nix.outputs.script }}
+          cmd-format: nix develop ${{ github.workspace }}#linux --command {0}
+          cache-bin: "false"
           # Pull requests only read master's cache; see android-build/action.yml.
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build libgtk-3-dev appstream
-      - name: Install appimagetool
-        run: |
-          sudo wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -O /usr/local/bin/appimagetool
-          sudo chmod +x /usr/local/bin/appimagetool
+      # At the same path as in scripts/verify-release.sh; see android-build/action.yml.
       - name: Build AppImage
         # PRs and master use release-dev to skip fat LTO (matching Android and iOS);
         # tagged releases build the full shipping release profile.
-        run: ./scripts/package-linux.sh ${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'release-dev' }}
+        run: |
+          mkdir /tmp/ecash-app
+          sudo mount --bind "$GITHUB_WORKSPACE" /tmp/ecash-app
+          cd /tmp/ecash-app
+          nix develop .#linux --command ./scripts/package-linux.sh \
+            ${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'release-dev' }}
       - name: Upload artifact
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/upload-artifact@v4

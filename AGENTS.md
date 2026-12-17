@@ -23,10 +23,10 @@ nix develop
 All subsequent commands must be run within the `nix develop` shell.
 
 `flake.nix` also defines small single-purpose shells, so a CI job only downloads what it
-uses: `.#lint`, `.#rust` (fmt, clippy, tests), `.#flutter` and `.#android`. The checks, tests
-and Android builds run in them in CI; add tools there rather than installing them in a
-workflow. The AppImage, macOS and iOS jobs do not use Nix and get their versions from
-`rust-toolchain.toml` and `.flutter-version`.
+uses: `.#lint`, `.#rust` (fmt, clippy, tests), `.#flutter`, `.#android` and `.#linux` (the
+AppImage). The checks, tests, Android and Linux builds run in them in CI; add tools there
+rather than installing them in a workflow. The macOS and iOS jobs do not use Nix and get
+their versions from `rust-toolchain.toml` and `.flutter-version`.
 
 RocksDB is compiled from the version bundled with `librocksdb-sys`, as in release builds;
 don't point `ROCKSDB_LIB_DIR` at a nixpkgs copy.
@@ -41,6 +41,7 @@ All commands should be prefixed with `nix develop` or run within the nix shell:
 - `just build-linux` - Build the Rust library for Linux
 - `just build-debug-android` - Build debug APK in the `.#android` shell (pass `--aab` for App Bundle)
 - `just build-release-android` - Same, for release
+- `just build-appimage` - Build the Linux AppImage in the `.#linux` shell
 - `just run` - Run the app on Linux with software rendering
 
 Gradle installs any SDK package it misses into the SDK, which fails in the read-only Nix

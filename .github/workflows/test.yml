@@ -23,7 +23,7 @@ jobs:
       - uses: cachix/install-nix-action@v31
 
       # Nix decides the version, and .flutter-version passes it on to the jobs that
-      # do not use Nix (Linux AppImage, macOS, iOS).
+      # do not use Nix (macOS and iOS).
       - name: Check that .flutter-version matches the Nix shell
         run: |
           nix_version="$(nix develop .#flutter --command flutter --version | sed -n 's/^Flutter \([0-9.]*\) .*/\1/p')"
