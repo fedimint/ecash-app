@@ -16,6 +16,9 @@ on:
       - 'rust/ecashapp/Cargo.lock'
       - 'rust/ecashapp/Cargo.toml'
       - 'rust-toolchain.toml'
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'scripts/build-android.sh'
       - '.github/workflows/android-debug.yml'
       - '.github/actions/android-build/**'
   # Actions caches expire after 7 days without use. Twice a week keeps them alive.

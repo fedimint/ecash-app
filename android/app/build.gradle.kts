@@ -42,8 +42,8 @@ android {
         }
     }
 
-    // Only configure signing if key.properties exists
-    // F-Droid builds unsigned APKs and signs them with their own key
+    // Only configure signing if key.properties exists. Release builds are
+    // unsigned without it.
     if (hasSigningConfig) {
         signingConfigs {
             create("release") {
@@ -54,6 +54,14 @@ android {
                 storeType = "pkcs12"
             }
         }
+    }
+
+    // Gradle adds a list of the dependencies next to the signature, encrypted for
+    // Google and different in every build. Leave it out of the APK, where nobody
+    // could verify it. Google Play uses the one in the App Bundle.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = true
     }
 
     buildTypes {

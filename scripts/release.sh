@@ -3,7 +3,7 @@ set -e
 
 # Release script for Ecash App
 # Calculates versionCode, updates pubspec.yaml, Cargo.toml, Cargo.lock, and build.gradle.kts,
-# commits, and tags. Final releases (non-RC) also update appstream and prompt for changelog.
+# commits, and tags. Final releases (non-RC) also update appstream.
 #
 # Usage:
 #   ./scripts/release.sh <version>
@@ -94,17 +94,16 @@ echo "Updated Cargo.lock"
 # namespace: if MainActivity.kt is rewritten but a sibling like EcashHceService.kt
 # is left at org.fedimint.app.master, they land in different packages and the
 # release build fails with "Unresolved reference". This also keeps the tagged
-# commit fully production-consistent for F-Droid, which builds from the tag
-# without the CI package-id rewrite.
+# commit fully production-consistent, so that anybody can rebuild the release
+# from the tag without the CI package-id rewrite.
 GRADLE_FILE="$PROJECT_ROOT/android/app/build.gradle.kts"
 sed -i 's/org\.fedimint\.app\.master/org.fedimint.app/g' "$GRADLE_FILE"
 find "$PROJECT_ROOT/android/app/src/main/kotlin" -name '*.kt' -print0 \
     | xargs -0 sed -i 's/org\.fedimint\.app\.master/org.fedimint.app/g'
 echo "Updated build.gradle.kts + Kotlin sources → package: org.fedimint.app"
 
-# For final releases only: update appstream and create changelog
+# For final releases only: update appstream
 APPSTREAM_FILE=""
-CHANGELOG_FILE=""
 
 if [[ "$IS_RC" == "false" ]]; then
     # Add appstream release entry
@@ -113,52 +112,12 @@ if [[ "$IS_RC" == "false" ]]; then
     RELEASE_ENTRY="    <release version=\"$VERSION\" date=\"$RELEASE_DATE\" />"
     sed -i "s|  <releases>|  <releases>\n$RELEASE_ENTRY|" "$APPSTREAM_FILE"
     echo "Updated appstream → release $VERSION ($RELEASE_DATE)"
-
-    # Create changelog for F-Droid
-    CHANGELOG_DIR="$PROJECT_ROOT/metadata/en-US/changelogs"
-    CHANGELOG_FILE="$CHANGELOG_DIR/$VERSION_CODE.txt"
-    
-    mkdir -p "$CHANGELOG_DIR"
-    
-    # Create temp file with instructions
-    TEMP_FILE=$(mktemp)
-    cat > "$TEMP_FILE" << EOF
-
-# Enter release notes for v$VERSION (versionCode: $VERSION_CODE)
-# Lines starting with # will be removed.
-# Max 500 characters. Save and quit to continue, or leave empty to skip.
-# 
-# Example:
-#   * New feature X
-#   * Fixed bug Y
-#   * Improved performance of Z
-
-EOF
-    
-    # Open editor for user to enter release notes
-    echo "Opening editor for release notes..."
-    ${EDITOR:-vim} "$TEMP_FILE"
-    
-    # Remove comment lines and leading/trailing whitespace
-    CHANGELOG_CONTENT=$(grep -v '^#' "$TEMP_FILE" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | sed '/^$/d')
-    rm "$TEMP_FILE"
-    
-    if [[ -n "$CHANGELOG_CONTENT" ]]; then
-        echo "$CHANGELOG_CONTENT" > "$CHANGELOG_FILE"
-        echo "Created changelog → $CHANGELOG_FILE"
-    else
-        echo "No changelog content provided, skipping changelog creation."
-        CHANGELOG_FILE=""
-    fi
 fi
 
 # Commit and tag
 git -C "$PROJECT_ROOT" add pubspec.yaml rust/ecashapp/Cargo.toml rust/ecashapp/Cargo.lock android/app/build.gradle.kts android/app/src/main/kotlin
 if [[ -n "$APPSTREAM_FILE" && -f "$APPSTREAM_FILE" ]]; then
     git -C "$PROJECT_ROOT" add "$APPSTREAM_FILE"
-fi
-if [[ -n "$CHANGELOG_FILE" && -f "$CHANGELOG_FILE" ]]; then
-    git -C "$PROJECT_ROOT" add "$CHANGELOG_FILE"
 fi
 git -C "$PROJECT_ROOT" commit -m "chore: bump version to $TAG"
 git -C "$PROJECT_ROOT" tag -a -s "$TAG" -m "Release $TAG"

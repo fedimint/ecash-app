@@ -23,8 +23,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: cachix/install-nix-action@v31
+
       - name: Check translations
-        run: ./scripts/check-translations.sh
+        run: nix develop .#lint --command just lint-translations
 
   ast-grep:
     name: ast-grep Lints
@@ -48,38 +50,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Read Rust version
-        id: rust-version
-        run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> $GITHUB_OUTPUT
+      - uses: cachix/install-nix-action@v31
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ steps.rust-version.outputs.version }}
-          components: rustfmt, clippy
+      # See android-build/action.yml for why the hash is in the cache key.
+      - name: Enter the Nix shell
+        id: nix
+        run: |
+          nix develop .#rust --command true
+          drv="$(nix eval --raw ".#devShells.x86_64-linux.rust.drvPath")"
+          echo "shell=$(basename "$drv" | cut -c1-8)" >> "$GITHUB_OUTPUT"
 
-      # Fail fast on formatting before waiting on the ~1+ GB Rust cache restore.
+      # Fail fast on formatting before waiting on the ~1 GB Rust cache restore.
       - name: Check Rust formatting
         working-directory: rust/ecashapp
-        run: cargo fmt --check
+        run: nix develop .#rust --command cargo fmt --check
 
       # `workspaces` has to name the crate directory. There is no workspace at
       # the repo root, and the steps below `cd rust/ecashapp` with no
       # --target-dir, so Cargo writes to `rust/ecashapp/target`.
       #
-      # After the toolchain install on purpose: the cache key includes the rustc
-      # version.
+      # `cmd-format` makes it ask the Nix shell's cargo and rustc, not the runner's.
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust/ecashapp
+          shared-key: checks-${{ steps.nix.outputs.shell }}
+          cmd-format: nix develop ${{ github.workspace }}#rust --command {0}
+          cache-bin: "false"
           # Pull requests only read master's cache; see android-build/action.yml.
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Run Clippy
         working-directory: rust/ecashapp
-        run: cargo clippy -- -D warnings
+        run: nix develop .#rust --command cargo clippy -- -D warnings
 
       - name: Run Rust tests
         working-directory: rust/ecashapp
-        run: cargo test
+        run: nix develop .#rust --command cargo test

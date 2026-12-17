@@ -4,9 +4,11 @@ Nix drives the Flutter version. CI follows.
 
 ## How it works
 
-- `nixpkgs` in `flake.nix` determines the Flutter version for local dev
-- `.flutter-version` tells CI which version to use
-- When bumping nixpkgs, update `.flutter-version` to match
+- `nixpkgs` in `flake.nix` determines the Flutter version for local dev, and for the CI jobs
+  that run in Nix shells (tests and Android)
+- `.flutter-version` tells the other CI jobs (Linux AppImage, macOS, iOS) which version to use
+- When bumping nixpkgs, update `.flutter-version` to match. The Flutter tests job fails if
+  the two differ
 
 ## Bump workflow
 

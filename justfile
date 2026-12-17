@@ -62,14 +62,6 @@ lint-translations:
 gen-l10n:
   flutter gen-l10n
 
-# Scan the latest APK for F-Droid compatibility (checks for Google Play Services dependencies)
-scan-apk:
-  #!/usr/bin/env bash
-  set -euo pipefail
-  APK=$(ls -t build/app/outputs/flutter-apk/ecashapp-*.apk 2>/dev/null | head -1)
-  if [ -z "$APK" ]; then
-    echo "No APK found. Run 'just build-debug-android' first."
-    exit 1
-  fi
-  echo "Scanning: $APK"
-  nix develop "$ROOT#android" --command fdroid scanner -v --exit-code "$APK"
+# Rebuild a release and check that the published APK is identical
+verify-release tag apk="":
+  nix develop "$ROOT#verify" --command $ROOT/scripts/verify-release.sh {{tag}} {{apk}}
