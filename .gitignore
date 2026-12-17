@@ -57,3 +57,6 @@ AppDir/
 
 # Flutter gen_l10n output
 lib/generated/
+
+# Signing settings for zsp, which publishes to Zapstore. May contain a secret.
+.env
