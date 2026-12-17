@@ -215,6 +215,17 @@
             FLUTTER_SUPPRESS_ANALYTICS = "true";
           };
 
+          # For `just verify-release`, which builds in the release's own shell.
+          verify = pkgs.mkShellNoCC {
+            packages = [
+              pkgs.apksigcopier
+              pkgs.curl
+              pkgs.gitMinimal
+              pkgs.jq
+              pkgs.unzip
+            ];
+          };
+
           flutter = pkgs.mkShell {
             packages = flutterTools;
             FLUTTER_SUPPRESS_ANALYTICS = "true";

@@ -61,3 +61,7 @@ lint-translations:
 # Regenerate localization files from ARB sources
 gen-l10n:
   flutter gen-l10n
+
+# Rebuild a release and check that the published APK is identical
+verify-release tag apk="":
+  nix develop "$ROOT#verify" --command $ROOT/scripts/verify-release.sh {{tag}} {{apk}}

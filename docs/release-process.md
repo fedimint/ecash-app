@@ -27,6 +27,8 @@
 - Push: `git push upstream releases/vX.Y && git push upstream vX.Y.Z`
 - Verify GitHub release created with APK, AppImage and DMG
 - Verify the iOS build reached TestFlight (see [iOS / TestFlight](#ios-testflight))
+- Run `just verify-release vX.Y.Z`, and ask another contributor to do the same. A match from
+  somebody else is what shows that the APK was built from the tag
 
 ## Post-Release
 

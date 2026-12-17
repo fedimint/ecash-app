@@ -60,6 +60,7 @@ runs:
         nix develop .#android --command true
         drv="$(nix eval --raw ".#devShells.x86_64-linux.android.drvPath")"
         echo "shell=$(basename "$drv" | cut -c1-8)" >> "$GITHUB_OUTPUT"
+        echo "script=$(sha256sum scripts/build-android.sh | cut -c1-8)" >> "$GITHUB_OUTPUT"
 
     - name: Drop debug info from the debug Rust profile
       shell: bash
@@ -83,13 +84,16 @@ runs:
     # variable into the key, so any that differs between master and the builds
     # meant to reuse its cache makes every restore miss.
     #
+    # The build script is in the key because it sets compiler flags. Without it, a
+    # new flag would recompile everything in every build.
+    #
     # `cmd-format` makes it ask the Nix shell's cargo and rustc, not the runner's.
     - name: Cache Rust build
       uses: Swatinem/rust-cache@v2
       with:
         workspaces: rust/ecashapp
         # debug and release use different cargo profiles; keep them apart.
-        shared-key: android-${{ inputs.mode }}-${{ steps.nix.outputs.shell }}
+        shared-key: android-${{ inputs.mode }}-${{ steps.nix.outputs.shell }}-${{ steps.nix.outputs.script }}
         cmd-format: nix develop ${{ github.workspace }}#android --command {0}
         cache-bin: "false"
         save-if: ${{ github.ref == 'refs/heads/master' }}
@@ -153,11 +157,17 @@ runs:
         echo "version_name=$VERSION_NAME" >> $GITHUB_OUTPUT
 
     # The App Bundle is only consumed by the signed release workflow.
+    #
+    # scripts/verify-release.sh rebuilds releases at /tmp/ecash-app. It has to be
+    # the same path here, because the Dart compiler records it in the APK.
     - name: Build the app
       shell: bash
-      run: >-
-        nix develop .#android --command ./scripts/build-android.sh ${{ inputs.mode }}
-        --apk ${{ inputs.with-signing == 'true' && '--aab' || '' }}
+      run: |
+        mkdir /tmp/ecash-app
+        sudo mount --bind "$GITHUB_WORKSPACE" /tmp/ecash-app
+        cd /tmp/ecash-app
+        nix develop .#android --command ./scripts/build-android.sh ${{ inputs.mode }} \
+          --apk ${{ inputs.with-signing == 'true' && '--aab' || '' }}
 
     # zapstore.yaml finds the APK in the GitHub release by this name.
     - name: Rename the APK and the App Bundle

@@ -72,6 +72,15 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android
 export CFLAGS_aarch64_linux_android="--sysroot=$SYSROOT"
 export CXXFLAGS_aarch64_linux_android="--sysroot=$SYSROOT"
 export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$SYSROOT -I$SYSROOT/usr/include -I$SYSROOT/usr/include/aarch64-linux-android"
+
+# Keep the paths of this machine out of the binaries, so that everybody gets the
+# same ones. See docs/verifying-releases.md.
+CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
+CARGO_ENCODED_RUSTFLAGS="$(printf '%s\x1f%s' "--remap-path-prefix=$CARGO_DIR=/cargo" "--remap-path-prefix=$ROOT=/ecash-app")"
+export CARGO_ENCODED_RUSTFLAGS
+CFLAGS_aarch64_linux_android+=" -ffile-prefix-map=$CARGO_DIR=/cargo -ffile-prefix-map=$ROOT=/ecash-app"
+CXXFLAGS_aarch64_linux_android+=" -ffile-prefix-map=$CARGO_DIR=/cargo -ffile-prefix-map=$ROOT=/ecash-app"
+
 export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
 export ANDROID_NDK="$ANDROID_NDK_HOME"
 
