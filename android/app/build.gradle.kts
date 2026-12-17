@@ -56,6 +56,14 @@ android {
         }
     }
 
+    // Gradle adds a list of the dependencies next to the signature, encrypted for
+    // Google and different in every build. Leave it out of the APK, where nobody
+    // could verify it. Google Play uses the one in the App Bundle.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = true
+    }
+
     buildTypes {
         release {
             if (hasSigningConfig) {
