@@ -1,5 +1,8 @@
 name: macOS Release
 on:
+  # To check master before the next scheduled build:
+  # gh workflow run "macOS Release" -R fedimint/ecash-app
+  workflow_dispatch:
   push:
     tags:
       - 'v*'
@@ -14,17 +17,18 @@ on:
       - 'rust-toolchain.toml'
       - 'scripts/package-macos.sh'
       - '.github/workflows/macos-release.yml'
-  # Actions caches expire after 7 days without use. Twice a week keeps them alive.
+  # Actions caches expire after 7 days without use. Twice a week keeps them alive,
+  # and builds the Rust and Dart code that pull requests do not build here.
   schedule:
     - cron: '37 6 * * 1,4'
+  # Only for what tends to break the macOS build; see ios-build.yml.
   pull_request:
     branches:
       - master
     paths:
       - 'macos/**'
-      - 'rust/**'
-      - 'lib/**'
-      - 'assets/**'
+      - 'rust/ecashapp/Cargo.lock'
+      - 'rust/ecashapp/Cargo.toml'
       - 'pubspec.yaml'
       - 'pubspec.lock'
       - '.flutter-version'

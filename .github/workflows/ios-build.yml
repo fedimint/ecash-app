@@ -5,18 +5,21 @@ on:
   push:
     branches:
       - master
-  # Path-filtered because macos runners bill at a 10x minute multiplier. Keep
-  # this job out of branch protection's required checks while the filter is in
-  # place: a path-skipped job never reports success, so a required check would
-  # block every doc-only pull request from merging.
+  # Mac runners are scarce, and GitHub drops a job that does not get one within
+  # 15 minutes. So pull requests only run this for what tends to break the iOS
+  # build: the Xcode project, dependencies, and tool versions. Master builds every
+  # merge, which covers the Rust and Dart code that all platforms share.
+  #
+  # Keep this job out of branch protection's required checks: a path-skipped job
+  # never reports success, so it would block pull requests from merging.
   pull_request:
     branches:
       - '**'
     paths:
       - 'ios/**'
-      - 'rust/**'
-      - 'lib/**'
-      - 'assets/**'
+      - 'rust/ecashapp/src/ios_compat.rs'
+      - 'rust/ecashapp/Cargo.lock'
+      - 'rust/ecashapp/Cargo.toml'
       - 'pubspec.yaml'
       - 'pubspec.lock'
       - '.flutter-version'

@@ -252,10 +252,13 @@ CI runs the Flutter tests and `dart format` on every PR (`.github/workflows/test
 and the Rust tests plus `cargo fmt --check`, `cargo clippy -- -D warnings`, the
 ast-grep lints, and the translation checks in `.github/workflows/checks.yml`.
 
-iOS is covered by `.github/workflows/ios-build.yml`: the debug configuration on
-pull requests touching `ios/`, `rust/`, `lib/` or the pubspec, and the release
-configuration on master. It is a build gate only — there are no iOS tests,
-because simulator builds are deliberately unsupported (see
+Mac runners are scarce, so pull requests only build iOS and macOS if they touch `ios/` or
+`macos/`, the dependencies, or tool versions. Changes to shared Rust and Dart code are built
+for iOS on every merge to master, and for macOS twice a week.
+
+iOS is covered by `.github/workflows/ios-build.yml`: the debug configuration on pull
+requests, and the release configuration on master. It is a build gate only — there are no
+iOS tests, because simulator builds are deliberately unsupported (see
 `ios/Flutter/Rust.xcconfig`). Tagged releases go to TestFlight via
 `.github/workflows/ios-release.yml`; see `docs/release-process.md`.
 
