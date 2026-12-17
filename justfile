@@ -61,15 +61,3 @@ lint-translations:
 # Regenerate localization files from ARB sources
 gen-l10n:
   flutter gen-l10n
-
-# Scan the latest APK for F-Droid compatibility (checks for Google Play Services dependencies)
-scan-apk:
-  #!/usr/bin/env bash
-  set -euo pipefail
-  APK=$(ls -t build/app/outputs/flutter-apk/ecashapp-*.apk 2>/dev/null | head -1)
-  if [ -z "$APK" ]; then
-    echo "No APK found. Run 'just build-debug-android' first."
-    exit 1
-  fi
-  echo "Scanning: $APK"
-  nix develop "$ROOT#fdroid" --command fdroid scanner -v --exit-code "$APK"

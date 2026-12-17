@@ -42,8 +42,8 @@ android {
         }
     }
 
-    // Only configure signing if key.properties exists
-    // F-Droid builds unsigned APKs and signs them with their own key
+    // Only configure signing if key.properties exists. Release builds are
+    // unsigned without it.
     if (hasSigningConfig) {
         signingConfigs {
             create("release") {

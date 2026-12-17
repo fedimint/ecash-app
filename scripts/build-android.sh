@@ -117,7 +117,6 @@ find "$JNI_LIBS_DIR" -mindepth 1 -type d -empty -delete
 # could not overwrite a read-only copy.
 install -m 755 "$SYSROOT/usr/lib/aarch64-linux-android/libc++_shared.so" "$JNI_LIBS_DIR/"
 
-# `just scan-apk` looks for this name.
 VERSION="$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)"
 NAME="ecashapp-$VERSION-$MODE-$(date +%Y%m%d-%H%M%S)"
 for format in "${FORMATS[@]}"; do

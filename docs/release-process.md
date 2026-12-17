@@ -17,15 +17,12 @@
 ## Final Release
 
 - On release branch: `git checkout releases/vX.Y`
-- Add F-Droid changelog (optional, can also be done via release script prompt):
-  - `metadata/en-US/changelogs/VCODE.txt` (max 500 chars)
 - Run the release script: `./scripts/release.sh X.Y.Z`
   - Updates `pubspec.yaml` to `version: X.Y.Z+VCODE`
   - Updates `rust/ecashapp/Cargo.toml` to `version = "X.Y.Z"`
   - Updates `rust/ecashapp/Cargo.lock`
   - Updates `android/app/build.gradle.kts` to production package ID
   - Adds appstream release entry to `linux/appstream/org.fedimint.app.appdata.xml`
-  - Prompts for F-Droid changelog (creates `metadata/en-US/changelogs/VCODE.txt`)
   - Commits and creates signed tag `vX.Y.Z`
 - Push: `git push upstream releases/vX.Y && git push upstream vX.Y.Z`
 - Verify GitHub release created with APK, AppImage and DMG
@@ -71,18 +68,9 @@ The signing credentials, and the one-time Apple Developer Program setup needed
 before the first tagged iOS release, are held outside this repository. The
 workflow itself is the reference for which secrets it reads.
 
-## F-Droid Testing
-
-Before submitting to F-Droid, test the build locally:
-
-```bash
-# Scan APK for Google Play Services dependencies
-just scan-apk
-```
-
 ## Version Code Reference
 
-The version code (VCODE) is calculated by `scripts/release.sh` and included in `pubspec.yaml` after a `+` suffix. This is required for F-Droid auto-update detection.
+The version code (VCODE) is calculated by `scripts/release.sh` and included in `pubspec.yaml` after a `+` suffix. Android and the Play Store only accept an update if it increases.
 
 - RC: `VCODE = major*1000000 + minor*10000 + patch*100 + rc_num`
 - Final: `VCODE = major*1000000 + minor*10000 + patch*100 + 90`

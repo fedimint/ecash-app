@@ -215,12 +215,6 @@
             FLUTTER_SUPPRESS_ANALYTICS = "true";
           };
 
-          # For `just scan-apk`.
-          fdroid = pkgs.mkShell {
-            packages = [ pkgs.fdroidserver ];
-            ANDROID_HOME = androidHome;
-          };
-
           flutter = pkgs.mkShell {
             packages = flutterTools;
             FLUTTER_SUPPRESS_ANALYTICS = "true";
